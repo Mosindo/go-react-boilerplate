@@ -1,12 +1,46 @@
 {
   "expo": {
-    "name": "Mobile",
-    "slug": "mobile",
+    "name": "Braise",
+    "slug": "braise",
+    "scheme": "braise",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
-    "assetBundlePatterns": [
-      "**/*"
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#141013",
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.braise.mobile",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Braise utilise votre position approximative (arrondie à environ 1 km) pour vous proposer des personnes proches. Votre position exacte n'est jamais partagée.",
+        "NSPhotoLibraryUsageDescription": "Braise a besoin d'accéder à vos photos pour que vous puissiez les ajouter à votre profil."
+      }
+    },
+    "android": {
+      "package": "app.braise.mobile",
+      "permissions": ["ACCESS_COARSE_LOCATION"],
+      "blockedPermissions": ["ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]
+    },
+    "web": {
+      "bundler": "metro",
+      "name": "Braise",
+      "themeColor": "#141013",
+      "backgroundColor": "#141013"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Braise utilise votre position approximative (arrondie à environ 1 km) pour vous proposer des personnes proches."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Braise a besoin d'accéder à vos photos pour que vous puissiez les ajouter à votre profil.",
+          "cameraPermission": false
+        }
+      ]
     ]
   }
 }
