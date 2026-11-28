@@ -1,30 +1,31 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Braise
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is Braise, a free dating application built on the `go-react-saas` fullstack foundation.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+Braise lets two people create an account and a profile, add photos, discover
+nearby profiles, like or pass, match on mutual interest, chat in real time,
+receive notifications, manage preferences and privacy, block or report
+someone, and delete their account.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+The product is 100% free: no subscription, paywall, paid boost, artificial
+like limit, locked essential feature or mandatory advertising.
 
-Core reusable modules:
+Shared platform code (`internal/platform`, `apps/mobile/src/ui`,
+`apps/mobile/src/api/client.ts`) stays free of feature-specific logic.
+
+Core modules:
 - auth
-- users
-- posts
-- comments
+- profiles
+- photos
+- matching
 - chat
+- safety
 - notifications
-- files
 
 ---
 
@@ -65,11 +66,11 @@ Target structure:
   - `errors/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
 
 Each feature should contain:
@@ -129,13 +130,14 @@ Secrets:
 - Keep common API paths O(n) over page size
 
 Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `users.email` (unique)
+- `swipes (swiper_id, target_id)` (primary key) and likes received `(target_id, swiper_id)`
+- `matches (user_a_id, user_b_id)` (unique) and `(user_b_id, user_a_id)`
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)`
+- `blocks (blocker_id, blocked_id)` and `(blocked_id, blocker_id)`
 
 ---
 
@@ -146,16 +148,17 @@ Before any backend delivery:
 - `gofmt ./...`
 - `go test ./...`
 - `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- Frontend/API changes must also keep `npm ci`, `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test` healthy in `apps/mobile`
 
 If tests fail: fix them before continuing.
 
 Integration tests to keep healthy:
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
+- Auth (`/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/password/*`, `/me`)
+- Profiles and photos (`/profile/me`, `/profile/me/photos`, `/media/:key`)
+- Matching (`/discovery`, `/swipes`, `/matches`, `/profiles/:userId`)
+- Chat (`/conversations/:id/messages`, `/conversations/:id/read`, `/ws`)
+- Safety (`/blocks`, `/reports`)
 - Notifications (`/notifications`)
 
 ---
@@ -171,15 +174,15 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml` (`API_HOST_PORT` in `.env`)
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
   - register
-  - login
-  - users load
-  - posts load
+  - onboarding (photo, location)
+  - discovery loads
+  - like -> match
   - chat send/read
   - notifications read flow
 

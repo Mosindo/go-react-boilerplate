@@ -1,173 +1,98 @@
-# go-react-saas Architecture
+# Architecture de Braise
 
-This document explains how `go-react-saas` is organized so new developers and AI agents can quickly navigate the repository, understand responsibilities, and extend the system without breaking its boundaries.
-
-## 1. Monorepo Structure
-
-The repository is organized into a small number of top-level directories:
-
-- `apps/`: frontend applications
-- `services/`: backend services
-- `infra/`: local infrastructure and container orchestration
-- `scripts/`: smoke tests, QA helpers, and local automation
-- `docs/`: architecture and contributor-facing documentation
-
-At the moment, the main applications are:
-- `apps/mobile`: React Native mobile client
-- `services/api`: Go API
-
-This layout keeps frontend, backend, infrastructure, and documentation concerns separated while still living in one repository.
-
-## 2. Backend Architecture
-
-The backend uses a feature-first architecture in Go with Gin.
+## Vue d'ensemble
 
 ```text
-services/api/
-├─ cmd/api/main.go
-└─ internal/
-   ├─ platform/
-   │  ├─ config/
-   │  ├─ db/
-   │  ├─ middleware/
-   │  ├─ logger/
-   │  └─ errors/
-   └─ features/
-      ├─ auth/
-      ├─ billing/
-      ├─ users/
-      ├─ files/
-      ├─ chat/
-      ├─ posts/
-      ├─ comments/
-      └─ notifications/
+ Expo app (iOS / Android / web)
+   │  REST (JSON, Bearer JWT)          WebSocket /ws (événements serveur → client)
+   ▼                                    ▼
+ Gin HTTP server ── middleware : recovery, en-têtes de sécurité, CORS, request id,
+   │                  métriques, logs, limite de taille, rate limiting, auth (JWT + session)
+   ├─ features/auth           comptes, sessions, récupération, suppression
+   ├─ features/profiles       profil, préférences, localisation, centres d'intérêt
+   ├─ features/photos         upload / traitement / ordre / URLs signées
+   ├─ features/matching       découverte, classement, swipes, matchs
+   ├─ features/chat           conversations, messages, lecture
+   ├─ features/safety         blocages, signalements
+   ├─ features/notifications  boîte de réception in-app
+   └─ platform/               config, db + migrations, httpx, realtime, storage, mailer, logger
+   │
+   ▼
+ PostgreSQL (pool pgx unique)          Disque / volume (photos JPEG)
 ```
 
-`cmd/api/main.go` is the composition root. It wires the application together by loading configuration, opening the database, registering feature routes, and starting the HTTP server.
+Un seul serveur HTTP (Gin). Les handlers sont fins (parsing, codes HTTP), la logique métier est dans les services, le SQL uniquement dans les repositories. Les fonctionnalités dépendent les unes des autres par de petites interfaces définies côté consommateur (`Notifier`, `Publisher`, `URLSigner`, `MediaRemover`) ; `cmd/api/main.go` est la seule racine de composition.
 
-Each feature folder groups everything needed for that domain. Instead of scattering handlers, services, and repositories across separate global folders, the code stays close to the feature it belongs to.
+## Modèle de données
 
-Current notable backend modules:
-- `auth`: registration, login, refresh, logout, `/me`, JWT access tokens, refresh-token sessions
-- `billing`: checkout and webhook handling for subscription lifecycle
-- `users`: tenant-scoped directory access
-- `chat`, `posts`, `comments`: tenant-scoped shared content flows
+| Table | Rôle | Contraintes et index notables |
+| --- | --- | --- |
+| `users` | Compte (e-mail normalisé, hash bcrypt, `is_demo`, `last_active_at`) | `UNIQUE(email)`, `CHECK` e-mail en minuscules |
+| `sessions` | Refresh tokens hachés (SHA-256), expiration, révocation | `UNIQUE(token_hash)`, `(user_id, created_at)` |
+| `password_reset_codes` | Codes de récupération hachés, tentatives, expiration | `(user_id, created_at)` |
+| `profiles` | Prénom, date de naissance, genre, bio, métier, ville, position arrondie, `is_complete`, `under_review` | `CHECK` longueurs/genre/coordonnées, index partiel `(latitude, longitude) WHERE is_complete AND NOT under_review` |
+| `preferences` | Genres recherchés, âge min/max, distance, `show_distance`, `discoverable` | `CHECK 18 ≤ age_min ≤ age_max ≤ 99`, distance 1–300 |
+| `photos` | Clé de stockage, dimensions, position 0–5 | `UNIQUE(user_id, position) DEFERRABLE`, `UNIQUE(storage_key)` |
+| `interests`, `user_interests` | Catalogue et association | PK composite, `(interest_id, user_id)` |
+| `swipes` | Un like **ou** un « passer » par paire orientée | PK `(swiper_id, target_id)`, `CHECK` action et pas soi-même, index partiel des likes reçus |
+| `matches` | Paire ordonnée | `CHECK user_a_id < user_b_id`, `UNIQUE(user_a_id, user_b_id)`, `(user_b_id, user_a_id)` |
+| `conversations` | Une par match | `UNIQUE(match_id)` avec `ON DELETE CASCADE` |
+| `conversation_participants` | Lecture (`last_read_at`) et masquage local (`hidden_at`) | PK `(conversation_id, user_id)`, `(user_id, conversation_id)` |
+| `messages` | Texte 1–2000 caractères, `client_id` d'idempotence | `(conversation_id, created_at DESC, id DESC)`, unicité partielle sur `client_id` |
+| `blocks` | Blocage orienté | PK `(blocker_id, blocked_id)`, `(blocked_id, blocker_id)` |
+| `reports` | Motif, détails, statut | `reporter_id ON DELETE SET NULL`, unicité partielle d'un signalement ouvert par paire |
+| `notifications` | match / message / système | `(user_id, created_at DESC)`, index partiel non lus, unicité partielle « un message non lu par conversation » |
 
-Each backend feature follows the same structure:
-- `handler.go`: receives HTTP requests, validates input, and returns HTTP responses
-- `service.go`: contains business rules and orchestration
-- `repository.go`: contains explicit PostgreSQL queries and persistence logic
-- `model.go`: defines domain, request, and response models
-- `routes.go`: registers the feature's endpoints with Gin
+Fonctions SQL explicites (appelées par les repositories, sans trigger) : `distance_km` (haversine) et `refresh_profile_completeness(user_id)`.
 
-This pattern improves maintainability because:
-- feature code is easier to find
-- boundaries are explicit
-- business logic stays out of handlers
-- SQL stays out of handlers and services
-- new modules can follow a predictable template
+Toute donnée personnelle référence `users(id) ON DELETE CASCADE` : la suppression d'un compte est une seule instruction transactionnelle, suivie de la suppression des fichiers photo.
 
-## 3. Platform Layer
+## Flux principaux
 
-The `platform` layer contains infrastructure shared by all backend features.
+### Inscription et onboarding
+`POST /auth/register` crée l'utilisateur, son profil et ses préférences vides dans une transaction. L'application lit `GET /profile/me` : tant que `isComplete` est faux, elle affiche l'onboarding, qui enregistre chaque étape (`PATCH /profile/me`, `PUT /profile/me/preferences`, upload de photo, `PUT /profile/me/location`). Après chaque mutation, `refresh_profile_completeness` recalcule `is_complete` (prénom, date de naissance, genre, préférences, au moins une photo, position).
 
-- `config/`: loads runtime configuration from environment variables such as `DATABASE_URL`, `JWT_SECRET`, `PORT`, and optional Stripe billing keys
-- `db/`: initializes the PostgreSQL connection pool and runs embedded migrations
-- `middleware/`: contains reusable HTTP middleware such as auth checks, request metadata handling, and logging hooks
-- `logger/`: provides shared logging utilities so features do not each invent their own logging style
-- `errors/`: provides shared API error types and helpers for consistent error responses
+### Découverte
+1. `GetViewer` charge le profil et les préférences du demandeur (profil complet obligatoire).
+2. `FindCandidates` applique en une requête toutes les règles strictes : profil complet, visible et non en revue ; genre compatible **dans les deux sens** ; âge compatible **dans les deux sens** (bornes de date de naissance calculées en Go) ; boîte englobante indexée puis distance haversine ≤ min(distance des deux personnes) ; aucun blocage dans un sens ou l'autre ; pas déjà « swipé ». Jusqu'à 150 candidats triés par activité récente.
+3. `SharedInterestCounts` (une requête groupée) ajoute le signal « centres d'intérêt communs ».
+4. Le `Ranker` ordonne ; les N premiers sont hydratés par `LoadCards` (3 requêtes groupées, pas de N+1).
+5. Les cartes ne contiennent jamais e-mail, date de naissance ni coordonnées.
 
-The purpose of this layer is to centralize technical infrastructure so feature modules stay focused on domain behavior.
+### Like, passer, match
+`POST /swipes` vérifie que la cible est éligible (même requête avec `TargetUserID`), puis `RecordSwipe` :
+- prend `pg_advisory_xact_lock` sur la paire ordonnée ;
+- insère le swipe (`ON CONFLICT DO NOTHING` → 409 si déjà répondu) ;
+- si c'est un like et que le like réciproque existe : crée le match (paire ordonnée unique), la conversation et ses deux participants dans la même transaction.
+Ensuite, le service crée les notifications et publie `match.created` aux deux personnes. Le verrou garantit qu'avec deux likes simultanés exactement une transaction voit l'autre like et crée le match (testé).
 
-## 4. Database Design
+### Chat
+Chaque requête passe par `GetMembership` : la conversation n'est retournée que si l'utilisateur en est participant et qu'aucun blocage n'existe ; sinon 404 (impossible de sonder des identifiants). L'envoi est idempotent via `clientId`, met à jour `last_message_at`, marque l'expéditeur comme ayant lu, publie `message.created` aux deux participants et met à jour (ou crée) la notification « nouveau message » du destinataire. `POST /read` avance `last_read_at`, marque les notifications de la conversation comme lues et publie `conversation.read` (accusé « Lu »). Le masquage local (`hidden_at`) dure jusqu'au prochain message.
 
-The API uses PostgreSQL with explicit SQL queries. There is no ORM.
+### Blocage, signalement, annulation de match
+Bloquer insère le blocage, supprime le match (et donc conversation et messages par cascade) et les notifications causées par la personne bloquée. Signaler fait la même chose et enregistre le signalement ; au-delà de 3 signalants distincts avec un signalement ouvert, `under_review` retire le profil de la découverte. Annuler un match supprime le match ; les swipes restent, donc les deux profils ne se reproposent jamais.
 
-This is an intentional choice:
-- SQL stays visible and reviewable
-- query behavior is explicit
-- performance characteristics are easier to reason about
-- schema changes stay close to the database design
+### Temps réel
+`GET /ws` : le client envoie `{"type":"auth","token":...}` en premier message (10 s max). Le hub en mémoire associe chaque utilisateur à ses connexions ; les envois vers un client lent sont abandonnés plutôt que bloquants (il se resynchronise par REST). Ping/pong toutes les 25 s. Les connexions d'un utilisateur sont fermées à la suppression du compte ou à la réinitialisation du mot de passe.
 
-The generic modules rely on core tables such as:
-- `users`: account records and identity data
-- `organizations`: tenant identity for multi-tenant SaaS isolation
-- `subscriptions`: billing state linked to organizations
-- `sessions`: refresh-token session persistence
-- `posts`: generic user-generated content
-- `comments`: responses attached to posts
-- `conversations`: chat threads
-- `messages`: individual chat messages
-- `notifications`: system or user-facing notifications
-- `files`: uploaded file metadata and ownership
+## Sécurité
 
-Related support tables such as `conversation_participants` and `votes` extend these core capabilities.
+- **JWT** HS256 strict : méthode HMAC et algorithme vérifiés, expiration obligatoire, claims `uid`/`sid` requis ; secret ≥ 32 caractères, valeurs d'exemple refusées au démarrage.
+- **Sessions** révocables instantanément : chaque requête authentifiée vérifie la session en base (lookup par clé primaire).
+- **Mots de passe** bcrypt, politique minimale (8+ caractères, lettre + chiffre), comparaison factice pour les e-mails inconnus (pas d'énumération par le temps de réponse).
+- **Récupération** : code à 6 chiffres haché et lié à l'utilisateur, 15 min, 5 tentatives, un seul code actif, 5 demandes par jour, réponse identique que le compte existe ou non ; toutes les sessions sont révoquées après réinitialisation.
+- **Rate limiting** (par IP ou par utilisateur) : inscription/connexion, récupération, localisation, uploads, messages, signalements, et un plafond anti-robot sur les swipes (largement au-dessus d'un usage humain : les likes restent illimités en pratique).
+- **IP client** : seuls les proxys listés dans `TRUSTED_PROXIES` peuvent fournir `X-Forwarded-For`.
+- **Entrées** : corps JSON limités à 1 Mo, validation stricte (binding + service), nettoyage des caractères de contrôle, identifiants UUID et curseurs de pagination validés.
+- **Photos** : voir la section dédiée du README ; servies avec `Content-Type: image/jpeg`, `nosniff`, `CSP default-src 'none'`, clés non devinables et URLs signées expirantes.
+- **En-têtes** : `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS derrière HTTPS ; CORS par liste blanche.
+- **Logs** : jetons, mots de passe et JWT masqués.
 
-Multi-tenant isolation is centered on `organizations`:
-- users belong to an `organization_id`
-- subscriptions belong to an `organization_id`
-- tenant-scoped repository queries limit shared content and chat access by organization
+## Frontend
 
-## 5. Frontend Architecture
-
-The mobile frontend lives under `apps/mobile/src/`:
-
-```text
-apps/mobile/src/
-├─ api/
-├─ hooks/
-├─ components/
-├─ screens/
-├─ store/
-├─ theme/
-└─ utils/
-```
-
-Responsibilities:
-- `api/`: HTTP client functions and endpoint wrappers
-- `hooks/`: React Query-powered auth/session hooks
-- `components/`: reusable UI building blocks
-- `screens/`: route-level UI and screen orchestration
-- `store/`: access-token and refresh-token persistence
-- `theme/`: design tokens and shared styling primitives
-- `utils/`: shared helpers used across the app
-
-Screens should orchestrate the UI, while shared logic belongs in reusable modules such as API clients, helpers, components, and storage utilities. This keeps screens smaller and makes behavior easier to reuse across future clients.
-
-Session behavior is centralized:
-- auth state lives in hooks rather than screens
-- React Query owns current-user fetching and session restoration
-- screens consume hooks and API modules instead of issuing direct network requests
-
-## 6. Adding a New Feature
-
-New backend features should follow the same feature-first pattern:
-
-```text
-internal/features/example/
-├─ handler.go
-├─ service.go
-├─ repository.go
-├─ model.go
-└─ routes.go
-```
-
-Recommended process:
-
-1. Add or update the database migration if the feature needs persistence.
-2. Create a new folder under `internal/features/<feature>`.
-3. Define models in `model.go`.
-4. Implement database access in `repository.go`.
-5. Implement business logic in `service.go`.
-6. Expose HTTP handlers in `handler.go`.
-7. Register routes in `routes.go`.
-8. Wire the feature from `cmd/api/main.go`.
-
-When adding a feature, preserve the same architectural rules:
-- thin handlers
-- explicit services
-- SQL in repositories
-- reusable platform infrastructure
-- clear, predictable module boundaries
-
-This consistency is what makes `go-react-saas` scalable as more features are added.
+- `src/api/client.ts` est le seul point d'accès réseau : base URL, timeouts, erreurs typées (`ApiError` avec `code`/`field`, `NetworkError`), traduction des erreurs en français, rafraîchissement transparent et mutualisé du token sur 401.
+- `src/state/session.ts` conserve la session (trousseau sur mobile, mémoire sur web) et notifie `AuthProvider` ; une expiration ramène à l'écran d'accueil.
+- React Query gère le cache (`queryKeys`), la pagination infinie (matchs, messages, notifications) et les invalidations. `RealtimeProvider` met à jour ces caches à partir des événements WebSocket.
+- Navigation : pile d'authentification → onboarding (tant que le profil est incomplet) → onglets (Découvrir, Matchs, Activité, Profil) + écrans empilés (chat, profil, édition, préférences, réglages…).
+- Le design system (`src/ui`) centralise couleurs, typographie et composants accessibles (rôles, labels, états, cibles tactiles ≥ 44 px, textes redimensionnables).
+- La logique pure (validation, formatage, décision de swipe, fusion de la pile) vit dans `src/utils` et est testée unitairement.

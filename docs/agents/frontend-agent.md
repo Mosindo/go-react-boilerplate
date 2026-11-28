@@ -2,10 +2,10 @@
 
 ## Responsibility
 
-- Integrate React Query into the mobile frontend
-- Implement auth hooks such as `useAuth`, `useLogin`, `useRegister`, and `useCurrentUser`
-- Connect hooks through the existing API client abstraction
-- Handle loading, error, and session state coherently
+- Maintain the Expo app (`apps/mobile`): screens, navigation, design system
+- Keep data access in `src/api/*` (single `client.ts`) and React Query hooks in `src/state/*`
+- Keep realtime cache updates in `src/realtime/RealtimeProvider.tsx`
+- Handle loading, empty, error and session states coherently
 
 ## Constraints
 
@@ -13,6 +13,7 @@
 - No direct `fetch` calls from screens or components
 - Shared logic belongs in reusable hooks/modules, not screens
 - Must preserve existing navigation and working chat behavior
+- Must keep `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test` and the E2E scenarios green
 
 ## Allowed Actions
 

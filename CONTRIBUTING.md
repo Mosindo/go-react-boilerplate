@@ -1,11 +1,12 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to Braise.
 
 ## Ground Rules
 
-- Keep the repository generic and reusable.
-- Avoid introducing product-specific naming into shared modules.
+- Keep the product free: no paywalls, paid boosts, artificial like limits or mandatory ads.
+- Enforce every business and privacy rule on the server; the client is never trusted.
+- Keep shared platform code (`internal/platform`, `src/ui`, `src/api/client.ts`) free of feature logic.
 - Prefer incremental changes over broad refactors.
 - Update documentation when behavior, architecture, or setup changes.
 
@@ -35,7 +36,7 @@ Use short, descriptive branch names:
 - `feat/user-profiles`
 - `fix/chat-pagination`
 - `docs/architecture-update`
-- `chore/qa-lite-cleanup`
+- `chore/ci-cache`
 
 For automated agent work, use the `codex/` prefix.
 
@@ -77,20 +78,23 @@ Run these checks before pushing changes:
 
 ```bash
 cd services/api
-gofmt -w .
-go test ./...
-go build ./cmd/api
+gofmt -l .            # must print nothing
+go vet ./...
+DATABASE_URL_TEST=postgres://... go test ./...
+go build ./cmd/api ./cmd/seed
 ```
 
 ```bash
 cd apps/mobile
-npx tsc --noEmit
+npm run typecheck && npm run lint && npm run format:check && npm test
 ```
 
-If the change touches integrated flows, also run:
+If the change touches integrated flows, also run the end-to-end scenarios
+against a running API (see README, "Tests et qualité"):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+```bash
+npm run e2e:api
+EXPO_PUBLIC_API_URL=http://localhost:18080 npm run build:web && npm run e2e:web
 ```
 
 ## Documentation Expectations
