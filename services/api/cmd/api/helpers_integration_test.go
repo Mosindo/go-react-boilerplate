@@ -116,6 +116,8 @@ func setupEnv(t *testing.T) *testEnv {
 		signer:    storage.NewSigner(secret, time.Hour),
 		mailer:    env.mailer,
 		hub:       env.hub,
+		// Run e-mail delivery inline so tests can read the code right away.
+		background: func(f func()) { f() },
 	})
 	env.server = httptest.NewServer(env.router)
 	t.Cleanup(func() {

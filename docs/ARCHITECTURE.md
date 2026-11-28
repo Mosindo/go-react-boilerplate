@@ -64,7 +64,7 @@ Toute donnée personnelle référence `users(id) ON DELETE CASCADE` : la suppres
 - prend `pg_advisory_xact_lock` sur la paire ordonnée ;
 - insère le swipe (`ON CONFLICT DO NOTHING` → 409 si déjà répondu) ;
 - si c'est un like et que le like réciproque existe : crée le match (paire ordonnée unique), la conversation et ses deux participants dans la même transaction.
-Ensuite, le service crée les notifications et publie `match.created` aux deux personnes. Le verrou garantit qu'avec deux likes simultanés exactement une transaction voit l'autre like et crée le match (testé).
+Les blocages prennent le même verrou de paire et `RecordSwipe` revérifie les blocages sous ce verrou : un like en vol ne peut pas créer de match après un blocage. Ensuite, le service crée les notifications et publie `match.created` aux deux personnes. Le verrou garantit qu'avec deux likes simultanés exactement une transaction voit l'autre like et crée le match (testé).
 
 ### Chat
 Chaque requête passe par `GetMembership` : la conversation n'est retournée que si l'utilisateur en est participant et qu'aucun blocage n'existe ; sinon 404 (impossible de sonder des identifiants). L'envoi est idempotent via `clientId`, met à jour `last_message_at`, marque l'expéditeur comme ayant lu, publie `message.created` aux deux participants et met à jour (ou crée) la notification « nouveau message » du destinataire. `POST /read` avance `last_read_at`, marque les notifications de la conversation comme lues et publie `conversation.read` (accusé « Lu »). Le masquage local (`hidden_at`) dure jusqu'au prochain message.
@@ -80,11 +80,12 @@ Bloquer insère le blocage, supprime le match (et donc conversation et messages 
 - **JWT** HS256 strict : méthode HMAC et algorithme vérifiés, expiration obligatoire, claims `uid`/`sid` requis ; secret ≥ 32 caractères, valeurs d'exemple refusées au démarrage.
 - **Sessions** révocables instantanément : chaque requête authentifiée vérifie la session en base (lookup par clé primaire).
 - **Mots de passe** bcrypt, politique minimale (8+ caractères, lettre + chiffre), comparaison factice pour les e-mails inconnus (pas d'énumération par le temps de réponse).
-- **Récupération** : code à 6 chiffres haché et lié à l'utilisateur, 15 min, 5 tentatives, un seul code actif, 5 demandes par jour, réponse identique que le compte existe ou non ; toutes les sessions sont révoquées après réinitialisation.
+- **Récupération** : code à 6 chiffres haché et lié à l'utilisateur, 15 min, 5 tentatives décomptées atomiquement (des essais parallèles ne dépassent pas le quota), un seul code actif, 5 demandes par jour ; la création et l'envoi du code se font en arrière-plan pour que la réponse soit identique (contenu et durée) que le compte existe ou non ; toutes les sessions sont révoquées après réinitialisation. L'inscription indique en revanche qu'un e-mail est déjà utilisé (choix d'ergonomie assumé, atténué par le rate limiting).
+- **Temps réel** : la déconnexion ferme les WebSocket de la session, le changement de mot de passe celles des autres sessions, la réinitialisation et la suppression du compte toutes celles de l'utilisateur.
 - **Rate limiting** (par IP ou par utilisateur) : inscription/connexion, récupération, localisation, uploads, messages, signalements, et un plafond anti-robot sur les swipes (largement au-dessus d'un usage humain : les likes restent illimités en pratique).
 - **IP client** : seuls les proxys listés dans `TRUSTED_PROXIES` peuvent fournir `X-Forwarded-For`.
-- **Entrées** : corps JSON limités à 1 Mo, validation stricte (binding + service), nettoyage des caractères de contrôle, identifiants UUID et curseurs de pagination validés.
-- **Photos** : voir la section dédiée du README ; servies avec `Content-Type: image/jpeg`, `nosniff`, `CSP default-src 'none'`, clés non devinables et URLs signées expirantes.
+- **Entrées** : corps de requête limités à 1 Mo (10 Mo pour les deux routes d'upload, choisies par route et non par en-tête client), validation stricte (binding + service), nettoyage des caractères de contrôle, identifiants UUID et curseurs de pagination validés.
+- **Photos** : voir la section dédiée du README ; 24 mégapixels maximum, images 16 bits refusées, au plus deux décodages simultanés (mémoire bornée) ; servies avec `Content-Type: image/jpeg`, `nosniff`, `CSP default-src 'none'`, clés non devinables et URLs signées expirantes.
 - **En-têtes** : `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS derrière HTTPS ; CORS par liste blanche.
 - **Logs** : jetons, mots de passe et JWT masqués.
 

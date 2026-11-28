@@ -48,6 +48,17 @@ func TestOrderedPair(t *testing.T) {
 	}
 }
 
+func TestAgeBoundsOnLeapDay(t *testing.T) {
+	now := time.Date(2028, 2, 29, 12, 0, 0, 0, time.UTC)
+	after, notAfter := birthdateBounds(18, 30, now)
+	if !notAfter.Equal(time.Date(2010, 2, 28, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("someone born 2010-02-28 is 18 on 2028-02-29, bound=%v", notAfter)
+	}
+	if !after.Equal(time.Date(1997, 2, 28, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("unexpected lower bound %v", after)
+	}
+}
+
 func TestAgeBounds(t *testing.T) {
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 	after, notAfter := birthdateBounds(25, 30, now)

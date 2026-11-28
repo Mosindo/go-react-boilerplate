@@ -41,6 +41,15 @@ func NewPGRepository(dbPool *pgxpool.Pool) *PGRepository {
 // blockTx inserts the block, removes any match (cascading to the
 // conversation) and drops notifications caused by the blocked person.
 func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (string, error) {
+	low, high := blockerID, blockedID
+	if high < low {
+		low, high = high, low
+	}
+	// Same pair lock as matching.RecordSwipe: a like in flight cannot create
+	// a match after this block commits.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "pair:"+low+":"+high); err != nil {
+		return "", err
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
 	`, blockerID, blockedID); err != nil {
@@ -49,10 +58,6 @@ func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (strin
 			return "", ErrUserNotFound
 		}
 		return "", err
-	}
-	low, high := blockerID, blockedID
-	if high < low {
-		low, high = high, low
 	}
 	var matchID string
 	err := tx.QueryRow(ctx, `

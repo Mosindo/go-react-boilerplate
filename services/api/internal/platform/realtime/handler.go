@@ -43,14 +43,14 @@ func Handler(h *Hub, jwtSecret []byte, sessions middleware.SessionValidator) gin
 		}
 		conn.SetReadLimit(maxInbound)
 
-		userID, ok := authenticate(c.Request.Context(), conn, jwtSecret, sessions)
+		claims, ok := authenticate(c.Request.Context(), conn, jwtSecret, sessions)
 		if !ok {
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "unauthorized"), time.Now().Add(time.Second))
 			conn.Close()
 			return
 		}
 
-		cl := &client{userID: userID, send: make(chan []byte, 32)}
+		cl := &client{userID: claims.UserID, sessionID: claims.SessionID, send: make(chan []byte, 32)}
 		h.register(cl)
 		ready, _ := json.Marshal(Event{Type: "ready", At: time.Now().UTC().Format(time.RFC3339Nano)})
 		cl.send <- ready
@@ -60,23 +60,23 @@ func Handler(h *Hub, jwtSecret []byte, sessions middleware.SessionValidator) gin
 	}
 }
 
-func authenticate(ctx context.Context, conn *websocket.Conn, secret []byte, sessions middleware.SessionValidator) (string, bool) {
+func authenticate(ctx context.Context, conn *websocket.Conn, secret []byte, sessions middleware.SessionValidator) (middleware.AccessClaims, bool) {
 	_ = conn.SetReadDeadline(time.Now().Add(authTimeout))
 	var frame authFrame
 	if err := conn.ReadJSON(&frame); err != nil || frame.Type != "auth" {
-		return "", false
+		return middleware.AccessClaims{}, false
 	}
 	claims, err := middleware.ParseAccessToken(secret, frame.Token)
 	if err != nil {
-		return "", false
+		return middleware.AccessClaims{}, false
 	}
 	if sessions != nil {
 		active, err := sessions.SessionActive(ctx, claims.SessionID, claims.UserID)
 		if err != nil || !active {
-			return "", false
+			return middleware.AccessClaims{}, false
 		}
 	}
-	return claims.UserID, true
+	return claims, true
 }
 
 // readPump discards client frames (the channel is server→client only) and

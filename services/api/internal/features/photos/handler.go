@@ -107,7 +107,6 @@ func (h *Handler) Media(c *gin.Context) {
 }
 
 func readUpload(c *gin.Context) ([]byte, bool) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxUploadBytes+64<<10)
 	file, _, err := c.Request.FormFile("photo")
 	if err != nil {
 		var tooLarge *http.MaxBytesError

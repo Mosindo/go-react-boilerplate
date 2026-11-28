@@ -57,8 +57,18 @@ func NewService(repo Repository, ranker Ranker, signer URLSigner, notifier Notif
 // birthdateBounds converts an age range into a birthdate range:
 // age in [minAge, maxAge]  <=>  bornAfter < birthdate <= bornNotAfter.
 func birthdateBounds(minAge, maxAge int, now time.Time) (bornAfter, bornNotAfter time.Time) {
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	return today.AddDate(-(maxAge + 1), 0, 0), today.AddDate(-minAge, 0, 0)
+	return yearsBefore(now, maxAge+1), yearsBefore(now, minAge)
+}
+
+// yearsBefore subtracts whole years; Feb 29 maps to Feb 28 in non-leap years
+// (time.AddDate would roll over to Mar 1 and shift the age boundary).
+func yearsBefore(now time.Time, years int) time.Time {
+	y := now.Year() - years
+	d := now.Day()
+	if now.Month() == time.February && d == 29 && !(y%4 == 0 && (y%100 != 0 || y%400 == 0)) {
+		d = 28
+	}
+	return time.Date(y, now.Month(), d, 0, 0, 0, 0, time.UTC)
 }
 
 func (s *Service) buildQuery(v Viewer, limit int, target string, excludeSwiped bool) CandidateQuery {
@@ -243,7 +253,7 @@ func (s *Service) Swipe(ctx context.Context, swiperID, targetID, action string) 
 
 	created, err := s.repo.RecordSwipe(ctx, swiperID, targetID, action)
 	if err != nil {
-		if isForeignKeyViolation(err) {
+		if isForeignKeyViolation(err) || errors.Is(err, ErrBlocked) {
 			return SwipeResponse{}, ErrProfileUnavailable
 		}
 		return SwipeResponse{}, err

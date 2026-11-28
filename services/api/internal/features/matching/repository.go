@@ -15,6 +15,7 @@ var (
 	ErrViewerNotFound = errors.New("viewer profile not found")
 	ErrAlreadySwiped  = errors.New("profile already swiped")
 	ErrMatchNotFound  = errors.New("match not found")
+	ErrBlocked        = errors.New("users blocked each other")
 )
 
 // CandidateQuery describes the hard filters of a discovery lookup.
@@ -289,6 +290,16 @@ func (r *PGRepository) RecordSwipe(ctx context.Context, swiperID, targetID, acti
 	low, high := orderedPair(swiperID, targetID)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "pair:"+low+":"+high); err != nil {
 		return nil, err
+	}
+	// Re-checked under the pair lock (blocks take the same lock).
+	var blocked bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM blocks WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1))
+	`, swiperID, targetID).Scan(&blocked); err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, ErrBlocked
 	}
 
 	tag, err := tx.Exec(ctx, `

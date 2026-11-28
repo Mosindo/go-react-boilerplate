@@ -50,13 +50,12 @@ type Repository interface {
 	CreateSession(ctx context.Context, userID, tokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error)
 	RotateSessionToken(ctx context.Context, sessionID, currentTokenHash, nextTokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
-	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error
+	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (sessionID string, err error)
 	RevokeUserSessions(ctx context.Context, userID, exceptSessionID string) error
 	SessionActive(ctx context.Context, sessionID, userID string) (bool, error)
 
 	CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
-	GetLatestResetCode(ctx context.Context, userID string) (StoredResetCode, error)
-	IncrementResetAttempts(ctx context.Context, codeID string) error
+	ClaimResetAttempt(ctx context.Context, userID string, maxAttempts int) (StoredResetCode, error)
 	ConsumeResetCode(ctx context.Context, codeID string) error
 	CountRecentResetCodes(ctx context.Context, userID string, since time.Time) (int, error)
 }
@@ -143,6 +142,11 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string,
 	}
 	defer tx.Rollback(ctx)
 
+	// Serialise with concurrent photo uploads/replacements (they lock the
+	// same row) so no file is left behind.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM profiles WHERE user_id = $1 FOR UPDATE`, userID); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `SELECT storage_key FROM photos WHERE user_id = $1`, userID)
 	if err != nil {
 		return nil, err
@@ -229,17 +233,18 @@ func (r *PGRepository) RotateSessionToken(ctx context.Context, sessionID, curren
 	return session, nil
 }
 
-func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error {
-	tag, err := r.dbPool.Exec(ctx, `
-		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash)
+func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (string, error) {
+	var id string
+	err := r.dbPool.QueryRow(ctx, `
+		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL RETURNING id
+	`, tokenHash).Scan(&id)
 	if err != nil {
-		return err
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrRepositorySessionGone
+		}
+		return "", err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrRepositorySessionGone
-	}
-	return nil
+	return id, nil
 }
 
 func (r *PGRepository) RevokeUserSessions(ctx context.Context, userID, exceptSessionID string) error {
@@ -279,15 +284,21 @@ func (r *PGRepository) CreateResetCode(ctx context.Context, userID, codeHash str
 	return tx.Commit(ctx)
 }
 
-func (r *PGRepository) GetLatestResetCode(ctx context.Context, userID string) (StoredResetCode, error) {
+// ClaimResetAttempt atomically consumes one attempt on the user's active
+// code and returns it; once maxAttempts is reached nothing is returned, so
+// parallel guesses cannot exceed the limit.
+func (r *PGRepository) ClaimResetAttempt(ctx context.Context, userID string, maxAttempts int) (StoredResetCode, error) {
 	var code StoredResetCode
 	err := r.dbPool.QueryRow(ctx, `
-		SELECT id, user_id, code_hash, attempts, expires_at
-		FROM password_reset_codes
-		WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
-		ORDER BY created_at DESC
-		LIMIT 1
-	`, userID).Scan(&code.ID, &code.UserID, &code.CodeHash, &code.Attempts, &code.ExpiresAt)
+		UPDATE password_reset_codes SET attempts = attempts + 1
+		WHERE id = (
+			SELECT id FROM password_reset_codes
+			WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
+			ORDER BY created_at DESC
+			LIMIT 1
+		) AND attempts < $2 AND used_at IS NULL AND expires_at > NOW()
+		RETURNING id, user_id, code_hash, attempts, expires_at
+	`, userID, maxAttempts).Scan(&code.ID, &code.UserID, &code.CodeHash, &code.Attempts, &code.ExpiresAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return StoredResetCode{}, ErrRepositoryNotFound
@@ -295,11 +306,6 @@ func (r *PGRepository) GetLatestResetCode(ctx context.Context, userID string) (S
 		return StoredResetCode{}, err
 	}
 	return code, nil
-}
-
-func (r *PGRepository) IncrementResetAttempts(ctx context.Context, codeID string) error {
-	_, err := r.dbPool.Exec(ctx, `UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = $1`, codeID)
-	return err
 }
 
 func (r *PGRepository) ConsumeResetCode(ctx context.Context, codeID string) error {

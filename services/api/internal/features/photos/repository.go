@@ -100,6 +100,9 @@ func (r *PGRepository) Replace(ctx context.Context, userID, photoID, key string,
 		return "", err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockOwner(ctx, tx, userID); err != nil {
+		return "", err
+	}
 	var oldKey string
 	err = tx.QueryRow(ctx, `SELECT storage_key FROM photos WHERE id = $1 AND user_id = $2 FOR UPDATE`, photoID, userID).Scan(&oldKey)
 	if err != nil {

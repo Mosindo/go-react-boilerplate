@@ -25,8 +25,9 @@ type Publisher interface {
 }
 
 type client struct {
-	userID string
-	send   chan []byte
+	userID    string
+	sessionID string
+	send      chan []byte
 }
 
 // Hub tracks live connections per user.
@@ -81,14 +82,36 @@ func (h *Hub) Publish(userID string, eventType string, data any) {
 	}
 }
 
-// Disconnect closes every connection of a user (account deletion, logout).
+// Disconnect closes every connection of a user (account deletion, reset).
 func (h *Hub) Disconnect(userID string) {
+	h.disconnectWhere(func(c *client) bool { return c.userID == userID })
+}
+
+// DisconnectSession closes the connections opened with a session (logout).
+func (h *Hub) DisconnectSession(sessionID string) {
+	h.disconnectWhere(func(c *client) bool { return c.sessionID == sessionID })
+}
+
+// DisconnectOtherSessions closes a user's connections except those of the
+// given session (password change revokes the other devices).
+func (h *Hub) DisconnectOtherSessions(userID, keepSessionID string) {
+	h.disconnectWhere(func(c *client) bool { return c.userID == userID && c.sessionID != keepSessionID })
+}
+
+func (h *Hub) disconnectWhere(match func(*client) bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for c := range h.clients[userID] {
-		close(c.send)
+	for userID, set := range h.clients {
+		for c := range set {
+			if match(c) {
+				close(c.send)
+				delete(set, c)
+			}
+		}
+		if len(set) == 0 {
+			delete(h.clients, userID)
+		}
 	}
-	delete(h.clients, userID)
 }
 
 // ConnectionCount is used by tests and diagnostics.

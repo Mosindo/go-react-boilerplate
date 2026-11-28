@@ -38,6 +38,7 @@ type deps struct {
 	signer         *storage.Signer
 	mailer         mailer.Mailer
 	hub            *realtime.Hub
+	background     func(func()) // nil: goroutines
 }
 
 func main() {
@@ -126,7 +127,10 @@ func newRouter(d deps) *gin.Engine {
 	r.Use(middleware.RequestStart())
 	r.Use(middleware.RequestMetrics())
 	r.Use(middleware.RequestLogger())
-	r.Use(middleware.BodyLimit(1 << 20))
+	r.Use(middleware.BodyLimit(1<<20, map[string]int64{
+		"POST /profile/me/photos":         photosfeature.MaxRequestBytes,
+		"PUT /profile/me/photos/:photoId": photosfeature.MaxRequestBytes,
+	}))
 
 	notificationsService := notificationsfeature.NewService(notificationsfeature.NewPGRepository(d.pool), d.hub)
 
@@ -134,6 +138,7 @@ func newRouter(d deps) *gin.Engine {
 		Mailer:       d.mailer,
 		Media:        d.storage,
 		Disconnector: d.hub,
+		Background:   d.background,
 	})
 	requireUser := middleware.RequireUser(d.jwtSecret, authService)
 

@@ -117,7 +117,7 @@ func (r *PGRepository) CreateMessage(ctx context.Context, conversationID, sender
 		return existing, false, tx.Commit(ctx)
 	}
 	msg := inserted[0]
-	if _, err := tx.Exec(ctx, `UPDATE conversations SET last_message_at = $2 WHERE id = $1`, conversationID, msg.CreatedAt); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE conversations SET last_message_at = GREATEST(COALESCE(last_message_at, $2), $2) WHERE id = $1`, conversationID, msg.CreatedAt); err != nil {
 		return Message{}, false, err
 	}
 	// Sending implies having read everything before.

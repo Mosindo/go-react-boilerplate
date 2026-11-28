@@ -106,6 +106,11 @@ func (s *Service) mergeProfile(ctx context.Context, current Profile, in UpdatePr
 	}
 	if in.InterestIDs != nil {
 		ids := dedupeInts(*in.InterestIDs)
+		for _, id := range ids {
+			if id <= 0 || id > math.MaxInt16 {
+				return w, invalid("interestIds", "unknown interest")
+			}
+		}
 		if len(ids) > MaxInterests {
 			return w, invalid("interestIds", fmt.Sprintf("at most %d interests", MaxInterests))
 		}

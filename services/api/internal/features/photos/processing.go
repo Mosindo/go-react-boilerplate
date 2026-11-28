@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	MaxUploadBytes   = 10 << 20 // 10 MiB raw upload
-	maxSourcePixels  = 40_000_000
+	MaxUploadBytes = 10 << 20 // 10 MiB raw image
+	// MaxRequestBytes bounds the whole multipart request (image + envelope).
+	MaxRequestBytes  = MaxUploadBytes + 64<<10
+	maxSourcePixels  = 24_000_000
 	maxSourceSide    = 10_000
 	minSourceSide    = 200
 	maxOutputSide    = 1600
@@ -26,6 +28,10 @@ var (
 	ErrImageTooSmall   = errors.New("image is too small (min 200px)")
 	ErrCorruptImage    = errors.New("image could not be decoded")
 )
+
+// decodeSlots bounds how many images are decoded at once: a decoded 24 MP
+// image needs ~100 MB, so concurrency must not scale with request volume.
+var decodeSlots = make(chan struct{}, 2)
 
 // Processed is a sanitised JPEG ready to store.
 type Processed struct {
@@ -56,6 +62,14 @@ func Process(raw []byte) (Processed, error) {
 	if cfg.Width < minSourceSide || cfg.Height < minSourceSide {
 		return Processed{}, ErrImageTooSmall
 	}
+	switch cfg.ColorModel {
+	case color.RGBA64Model, color.NRGBA64Model, color.Gray16Model:
+		// 16-bit images double decode memory and are never produced by phones.
+		return Processed{}, ErrUnsupportedType
+	}
+
+	decodeSlots <- struct{}{}
+	defer func() { <-decodeSlots }()
 
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {

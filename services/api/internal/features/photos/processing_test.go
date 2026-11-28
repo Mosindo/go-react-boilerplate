@@ -71,6 +71,17 @@ func TestProcessRejectsDangerousInput(t *testing.T) {
 	}
 }
 
+func TestProcessRejects16BitImages(t *testing.T) {
+	img := image.NewRGBA64(image.Rect(0, 0, 300, 300))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Process(buf.Bytes()); err != ErrUnsupportedType {
+		t.Fatalf("expected ErrUnsupportedType, got %v", err)
+	}
+}
+
 func TestProcessRejectsDecompressionBomb(t *testing.T) {
 	// A PNG header claiming 20000x20000 pixels.
 	var buf bytes.Buffer

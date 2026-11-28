@@ -71,12 +71,17 @@ func requestIsHTTPS(c *gin.Context) bool {
 	return strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
 }
 
-// BodyLimit caps JSON request bodies. Multipart uploads are excluded because
-// the upload handlers apply their own, larger, limit.
-func BodyLimit(maxBytes int64) gin.HandlerFunc {
+// BodyLimit caps every request body. The limit is chosen from the matched
+// route (never from client headers): routes listed in overrides, keyed by
+// "METHOD /full/path", get their own (larger) limit, e.g. photo uploads.
+func BodyLimit(defaultBytes int64, overrides map[string]int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.Body != nil && !strings.HasPrefix(c.ContentType(), "multipart/") {
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		if c.Request.Body != nil {
+			limit := defaultBytes
+			if custom, ok := overrides[c.Request.Method+" "+c.FullPath()]; ok {
+				limit = custom
+			}
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		}
 		c.Next()
 	}

@@ -46,9 +46,11 @@ type MediaRemover interface {
 	Delete(ctx context.Context, key string) error
 }
 
-// Disconnector closes live realtime connections of a user.
+// Disconnector closes live realtime connections.
 type Disconnector interface {
 	Disconnect(userID string)
+	DisconnectSession(sessionID string)
+	DisconnectOtherSessions(userID, keepSessionID string)
 }
 
 type Service struct {
@@ -58,17 +60,24 @@ type Service struct {
 	media        MediaRemover
 	disconnector Disconnector
 	dummyHash    []byte
+	// background runs fire-and-forget work; tests replace it to run inline.
+	background func(func())
 }
 
 type Options struct {
 	Mailer       mailer.Mailer
 	Media        MediaRemover
 	Disconnector Disconnector
+	// Background runs fire-and-forget work (default: a goroutine).
+	Background func(func())
 }
 
 func NewService(repo Repository, jwtSecret []byte, opts Options) *Service {
 	if opts.Mailer == nil {
 		opts.Mailer = mailer.Disabled{}
+	}
+	if opts.Background == nil {
+		opts.Background = func(f func()) { go f() }
 	}
 	// Used to keep login timing identical for unknown e-mails.
 	dummy, _ := bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), bcrypt.DefaultCost)
@@ -79,6 +88,7 @@ func NewService(repo Repository, jwtSecret []byte, opts Options) *Service {
 		media:        opts.Media,
 		disconnector: opts.Disconnector,
 		dummyHash:    dummy,
+		background:   opts.Background,
 	}
 }
 
@@ -180,9 +190,12 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	if tokenHash == "" {
 		return ErrInvalidRefreshToken
 	}
-	err := s.repo.RevokeSessionByTokenHash(ctx, tokenHash)
+	sessionID, err := s.repo.RevokeSessionByTokenHash(ctx, tokenHash)
 	if err != nil && !errors.Is(err, ErrRepositorySessionGone) {
 		return err
+	}
+	if sessionID != "" && s.disconnector != nil {
+		s.disconnector.DisconnectSession(sessionID)
 	}
 	return nil
 }
@@ -216,28 +229,32 @@ func (s *Service) ForgotPassword(ctx context.Context, email string) error {
 		}
 		return err
 	}
-	recent, err := s.repo.CountRecentResetCodes(ctx, stored.ID, time.Now().Add(-24*time.Hour))
-	if err != nil {
-		return err
-	}
-	if recent >= maxResetCodesPerDay {
-		// Silently ignore to avoid both mail bombing and account enumeration.
-		return nil
-	}
+	// Code creation and delivery happen in the background so the response
+	// time does not reveal whether the account exists.
+	s.background(func() { s.sendResetCode(stored) })
+	return nil
+}
 
+func (s *Service) sendResetCode(stored StoredUser) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	recent, err := s.repo.CountRecentResetCodes(ctx, stored.ID, time.Now().Add(-24*time.Hour))
+	if err != nil || recent >= maxResetCodesPerDay {
+		// Quota reached: silently ignored (mail bombing and enumeration).
+		return
+	}
 	code, err := randomDigits(6)
 	if err != nil {
-		return err
+		return
 	}
 	if err := s.repo.CreateResetCode(ctx, stored.ID, hashSecret(stored.ID+":"+code), time.Now().Add(resetCodeTTL)); err != nil {
-		return err
+		log.Printf(`{"event":"reset_code_error","error":%q}`, err.Error())
+		return
 	}
 	body := fmt.Sprintf("Bonjour,\n\nVoici votre code de récupération Braise : %s\nIl expire dans 15 minutes.\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.", code)
 	if err := s.mailer.Send(ctx, stored.Email, "Votre code de récupération Braise", body); err != nil {
 		log.Printf(`{"event":"mail_error","error":%q}`, err.Error())
-		return ErrRecoveryUnavailable
 	}
-	return nil
 }
 
 // ResetPassword validates a recovery code, sets the new password and revokes
@@ -253,19 +270,15 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, password strin
 		}
 		return err
 	}
-	reset, err := s.repo.GetLatestResetCode(ctx, stored.ID)
+	reset, err := s.repo.ClaimResetAttempt(ctx, stored.ID, maxResetAttempts)
 	if err != nil {
 		if errors.Is(err, ErrRepositoryNotFound) {
 			return ErrInvalidResetCode
 		}
 		return err
 	}
-	if reset.Attempts >= maxResetAttempts {
-		return ErrInvalidResetCode
-	}
 	expected := hashSecret(stored.ID + ":" + strings.TrimSpace(code))
 	if subtle.ConstantTimeCompare([]byte(expected), []byte(reset.CodeHash)) != 1 {
-		_ = s.repo.IncrementResetAttempts(ctx, reset.ID)
 		return ErrInvalidResetCode
 	}
 	if err := s.repo.ConsumeResetCode(ctx, reset.ID); err != nil {
@@ -316,7 +329,13 @@ func (s *Service) ChangePassword(ctx context.Context, userID, sessionID, current
 	if err := s.repo.UpdatePassword(ctx, userID, string(hash)); err != nil {
 		return err
 	}
-	return s.repo.RevokeUserSessions(ctx, userID, sessionID)
+	if err := s.repo.RevokeUserSessions(ctx, userID, sessionID); err != nil {
+		return err
+	}
+	if s.disconnector != nil {
+		s.disconnector.DisconnectOtherSessions(userID, sessionID)
+	}
+	return nil
 }
 
 // DeleteAccount permanently removes the user and all associated data
