@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,7 +122,7 @@ func requestLatencyFromContext(c *gin.Context) int64 {
 func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		requestID := c.GetHeader("X-Request-ID")
-		if requestID == "" {
+		if requestID == "" || len(requestID) > 64 || strings.ContainsAny(requestID, "\"\\\r\n ") {
 			requestID = generateRequestID()
 		}
 		c.Set("request_id", requestID)
