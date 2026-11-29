@@ -2,10 +2,10 @@
 
 ## Responsibility
 
-- Integrate React Query into the mobile frontend
-- Implement auth hooks such as `useAuth`, `useLogin`, `useRegister`, and `useCurrentUser`
-- Connect hooks through the existing API client abstraction
-- Handle loading, error, and session state coherently
+- Maintain the Expo client (`apps/mobile`) and its React Query hooks in `src/state/`
+- Keep session handling in `src/store/session.ts` / `src/state/session.ts` and realtime in `src/realtime/`
+- Connect hooks through the existing API client abstraction (`src/api/`)
+- Handle loading, error, empty and session states coherently, in light and dark themes
 
 ## Constraints
 
@@ -18,7 +18,7 @@
 
 - Modify files under `apps/mobile/**`
 - Add frontend dependencies only when clearly justified by this scope
-- Update frontend smoke coverage when needed for the new auth flow
+- Update Jest tests and the end-to-end flows (`scripts/e2e-api.mjs`, `e2e/web`, `e2e/maestro`) when flows change
 
 ## Forbidden Actions
 

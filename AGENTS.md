@@ -1,30 +1,32 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Hearth
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository contains **Hearth**, a 100% free dating application (Go API + Expo app),
+built on the former `go-react-saas` boilerplate. The founder explicitly requested this
+pivot to a single product vertical.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+Two adults can: create an account, build a profile with photos, discover nearby
+compatible profiles, like or pass, match when interest is mutual, chat in real time,
+receive notifications, manage preferences and privacy, block or report someone, and
+delete their account.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+Non-negotiable product rules:
+- 100% free: no subscription, paywall, paid boost, artificial like limit or mandatory ads
+- adults only (18+), enforced server-side
+- never expose email, birthdate or precise location of a member
 
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
+Core modules:
+- auth (incl. account recovery and deletion)
+- profiles (profile, preferences, location, privacy, interests)
+- photos
+- matching (discovery, likes, matches)
 - chat
+- safety (blocks, reports)
 - notifications
-- files
 
 ---
 
@@ -63,13 +65,14 @@ Target structure:
   - `middleware/`
   - `logger/`
   - `errors/`
+  - `httpx/`, `storage/`, `media/`, `realtime/`, `mailer/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
 
 Each feature should contain:
@@ -113,10 +116,16 @@ User input:
 
 Secrets:
 - Never hardcode secrets
-- Expected environment variables:
+- Expected environment variables (see `.env.example`):
   - `DATABASE_URL`
   - `JWT_SECRET`
   - `PORT` (default `8080`)
+  - optional: `UPLOAD_DIR`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`, `APP_ENV`, `SMTP_*`
+
+Privacy:
+- Store locations rounded (~1 km); only return rounded distances
+- Re-encode uploaded photos (strip EXIF/GPS) and serve them through signed URLs
+- Authorization checks return 404 for resources the caller does not own
 
 ---
 
@@ -128,14 +137,15 @@ Secrets:
 - Prefer explicit pagination on list endpoints
 - Keep common API paths O(n) over page size
 
-Required indexes:
+Required indexes / constraints:
 - `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `likes (liker_user_id, liked_user_id)` primary key, `likes (liked_user_id, action, created_at)`
+- `matches (user_a_id, user_b_id)` unique with `user_a_id < user_b_id`
+- `photos (user_id, position)` unique
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `blocks (blocker_user_id, blocked_user_id)`, `blocks (blocked_user_id, blocker_user_id)`
 
 ---
 
@@ -150,13 +160,15 @@ Before any backend delivery:
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/main_integration_test.go`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth (`/auth/register`, `/auth/login`, `/me`, recovery, account deletion)
+- Profiles and photos (`/me/profile`, `/me/preferences`, `/me/location`, `/me/photos`)
+- Matching (`/discover`, `/likes`, `/likes/received`, `/matches`), including concurrent mutual likes
+- Chat (`/conversations/:id/messages`, `/conversations/:id/read`, `/ws`) and outsider access
+- Safety (`/blocks`, `/reports`) and notifications (`/notifications`)
+
+Frontend: `npm run typecheck`, `npm run lint`, `npm test`; end-to-end: `npm run e2e:api`, `npm run e2e:web`.
 
 ---
 
@@ -171,15 +183,15 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
-  - mobile API fallback
+  - `docker-compose.yml`
+  - mobile API fallback (`apps/mobile/src/api/config.ts`)
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
   - register
-  - login
-  - users load
-  - posts load
+  - onboarding (photo + location)
+  - discover loads
+  - like / match
   - chat send/read
   - notifications read flow
 
@@ -207,7 +219,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Introducing paid features, paywalls or artificial limits
+- Exposing private member data (email, birthdate, coordinates) in public payloads
 
 ---
 

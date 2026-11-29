@@ -1,110 +1,40 @@
+# Full local quality gate for Windows (PowerShell). Mirrors scripts/qa.sh.
+#   $env:DATABASE_URL_TEST  Postgres for Go integration tests (optional)
+#   -ApiBaseUrl             running API for the API smoke test (optional)
 param(
-  [string]$ApiBaseUrl = "http://localhost:18080"
+  [string]$ApiBaseUrl = ""
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
-
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$reportDir = Join-Path $repoRoot ".smoke"
-$reportPath = Join-Path $reportDir "qa-lite-report.txt"
-$goCacheDir = Join-Path $repoRoot ".cache\\go-build"
 
-if (-not (Test-Path $reportDir)) {
-  New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
+function Invoke-Step([string]$Name, [scriptblock]$Action) {
+  Write-Host "== $Name ==" -ForegroundColor Cyan
+  & $Action
+  if ($LASTEXITCODE -ne 0) { throw "$Name failed with exit code $LASTEXITCODE" }
 }
 
-if (-not (Test-Path $goCacheDir)) {
-  New-Item -ItemType Directory -Path $goCacheDir -Force | Out-Null
-}
-
-$env:GOCACHE = $goCacheDir
-
-$results = New-Object System.Collections.Generic.List[string]
-$failed = $false
-
-function Run-Step([string]$name, [scriptblock]$action) {
-  try {
-    & $action
-    $results.Add("PASS - $name")
-  }
-  catch {
-    $results.Add("FAIL - $name - $($_.Exception.Message)")
-    $script:failed = $true
-  }
-}
-
-Push-Location $repoRoot
+Push-Location (Join-Path $repoRoot "services/api")
 try {
-  Run-Step "Backend gofmt" {
-    Push-Location ".\services\api"
-    try {
-      $unformatted = @(Get-ChildItem -Recurse -Filter *.go | ForEach-Object { gofmt -l $_.FullName } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-      if ($LASTEXITCODE -ne 0) { throw "gofmt check failed with exit code $LASTEXITCODE" }
-      if ($unformatted.Count -gt 0) {
-        throw ("gofmt check failed. Unformatted files:`n{0}" -f ($unformatted -join [Environment]::NewLine))
-      }
-    }
-    finally {
-      Pop-Location
-    }
-  }
+  $unformatted = gofmt -l .
+  if ($unformatted) { throw "gofmt needed:`n$unformatted" }
+  Invoke-Step "go vet" { go vet ./... }
+  Invoke-Step "go test" { go test -count=1 ./... }
+  Invoke-Step "go build" { go build -o NUL ./cmd/api }
+}
+finally { Pop-Location }
 
-  Run-Step "Backend tests (go test ./...)" {
-    Push-Location ".\services\api"
-    try {
-      go test ./... | Out-Host
-      if ($LASTEXITCODE -ne 0) { throw "go test exited with code $LASTEXITCODE" }
-    }
-    finally {
-      Pop-Location
-    }
-  }
-
-  Run-Step "Backend build (go build ./cmd/api)" {
-    Push-Location ".\services\api"
-    try {
-      go build ./cmd/api
-      if ($LASTEXITCODE -ne 0) { throw "go build exited with code $LASTEXITCODE" }
-    }
-    finally {
-      Pop-Location
-    }
-  }
-
-  Run-Step "Mobile TypeScript check (npx tsc --noEmit)" {
-    Push-Location ".\apps\mobile"
-    try {
-      npx tsc --noEmit
-      if ($LASTEXITCODE -ne 0) { throw "tsc exited with code $LASTEXITCODE" }
-    }
-    finally {
-      Pop-Location
-    }
-  }
-
-  Run-Step "Smoke API + mobile critique" {
-    & (Join-Path $repoRoot "scripts/smoke-all.ps1") -ApiBaseUrl $ApiBaseUrl
-    if ($LASTEXITCODE -ne 0) { throw "smoke-all exited with code $LASTEXITCODE" }
+Push-Location (Join-Path $repoRoot "apps/mobile")
+try {
+  Invoke-Step "typecheck" { npm run typecheck }
+  Invoke-Step "lint" { npm run lint }
+  Invoke-Step "unit tests" { npm test -- --ci }
+  if ($ApiBaseUrl) {
+    $env:E2E_API_URL = $ApiBaseUrl
+    Invoke-Step "API end-to-end" { npm run e2e:api }
   }
 }
-finally {
-  Pop-Location
-}
+finally { Pop-Location }
 
-$stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-$header = @(
-  "go-react-saas QA Lite Report",
-  "Generated: $stamp",
-  "API Base URL: $ApiBaseUrl",
-  ""
-)
-
-($header + $results) | Set-Content -Path $reportPath -Encoding UTF8
-Get-Content $reportPath
-
-if ($failed) {
-  exit 1
-}
-
-exit 0
+Write-Host "QA OK" -ForegroundColor Green

@@ -1,11 +1,12 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to Hearth, a free dating app.
 
 ## Ground Rules
 
-- Keep the repository generic and reusable.
-- Avoid introducing product-specific naming into shared modules.
+- Keep the product 100% free: no paywall, subscription, paid boost or artificial limit.
+- Protect members' privacy: never expose email, birthdate or precise location.
+- Keep platform concerns in `internal/platform` and domain logic in `internal/features`.
 - Prefer incremental changes over broad refactors.
 - Update documentation when behavior, architecture, or setup changes.
 
