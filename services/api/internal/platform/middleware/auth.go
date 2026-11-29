@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -50,7 +51,31 @@ func ParseAccessToken(secret []byte, tokenString string) (AccessClaims, error) {
 	return AccessClaims{UserID: userID, OrganizationID: organizationID, SessionID: sessionID}, nil
 }
 
-func RequireUser(secret []byte) gin.HandlerFunc {
+// SessionChecker confirms that the session behind an access token has not
+// been revoked (logout, password reset, account deletion).
+type SessionChecker interface {
+	IsSessionActive(ctx context.Context, sessionID, userID string) (bool, error)
+}
+
+// Authenticate validates a token and, when a checker is provided, its session.
+func Authenticate(ctx context.Context, secret []byte, sessions SessionChecker, tokenString string) (AccessClaims, error) {
+	claims, err := ParseAccessToken(secret, tokenString)
+	if err != nil {
+		return AccessClaims{}, err
+	}
+	if sessions != nil {
+		active, err := sessions.IsSessionActive(ctx, claims.SessionID, claims.UserID)
+		if err != nil {
+			return AccessClaims{}, err
+		}
+		if !active {
+			return AccessClaims{}, ErrInvalidToken
+		}
+	}
+	return claims, nil
+}
+
+func RequireUser(secret []byte, sessions SessionChecker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tokenString := bearerToken(c.GetHeader("Authorization"))
 		if tokenString == "" {
@@ -58,8 +83,12 @@ func RequireUser(secret []byte) gin.HandlerFunc {
 			return
 		}
 
-		claims, err := ParseAccessToken(secret, tokenString)
+		claims, err := Authenticate(c.Request.Context(), secret, sessions, tokenString)
 		if err != nil {
+			if !errors.Is(err, ErrInvalidToken) {
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "could not verify session", "code": "unavailable"})
+				return
+			}
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token", "code": "unauthorized"})
 			return
 		}

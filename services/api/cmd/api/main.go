@@ -178,12 +178,12 @@ func setupRouter(a *app) *gin.Engine {
 		WithMailer(a.mail).
 		WithAccountCleanup(photosService, a.hub)
 
-	requireUser := middleware.RequireUser(a.jwtSecret)
+	requireUser := middleware.RequireUser(a.jwtSecret, authService)
 	perIP := middleware.KeyByIP
 	perUser := middleware.KeyByUser
 
 	r.GET("/health", platformhandlers.NewHealthHandler(a.dbPool))
-	r.GET("/ws", realtime.Handler(a.hub, a.jwtSecret))
+	r.GET("/ws", realtime.Handler(a.hub, a.jwtSecret, authService))
 
 	authfeature.RegisterRoutes(r, authfeature.NewHandler(authService), requireUser, middleware.RateLimit(a.limits.Auth, perIP))
 	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser)

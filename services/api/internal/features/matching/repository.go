@@ -326,6 +326,10 @@ const matchSelect = `
 		ORDER BY created_at DESC, id DESC
 		LIMIT 1
 	) lm ON TRUE
+	WHERE NOT EXISTS (
+	        SELECT 1 FROM blocks b
+	         WHERE (b.blocker_user_id = m.user_a_id AND b.blocked_user_id = m.user_b_id)
+	            OR (b.blocker_user_id = m.user_b_id AND b.blocked_user_id = m.user_a_id))
 `
 
 func scanMatches(rows pgx.Rows) ([]MatchRow, error) {
@@ -350,7 +354,7 @@ func scanMatches(rows pgx.Rows) ([]MatchRow, error) {
 // the last message and unread count (bounded work per page row).
 func (r *PGRepository) ListMatches(ctx context.Context, userID string, limit, offset int) ([]MatchRow, error) {
 	rows, err := r.dbPool.Query(ctx, matchSelect+`
-		WHERE m.user_a_id = $1 OR m.user_b_id = $1
+		  AND (m.user_a_id = $1 OR m.user_b_id = $1)
 		ORDER BY COALESCE(lm.created_at, m.created_at) DESC, m.id DESC
 		LIMIT $2 OFFSET $3
 	`, userID, limit, offset)
@@ -362,7 +366,7 @@ func (r *PGRepository) ListMatches(ctx context.Context, userID string, limit, of
 
 func (r *PGRepository) GetMatchByID(ctx context.Context, userID, matchID string) (MatchRow, error) {
 	rows, err := r.dbPool.Query(ctx, matchSelect+`
-		WHERE m.id = $2 AND (m.user_a_id = $1 OR m.user_b_id = $1)
+		  AND m.id = $2 AND (m.user_a_id = $1 OR m.user_b_id = $1)
 	`, userID, matchID)
 	if err != nil {
 		return MatchRow{}, err

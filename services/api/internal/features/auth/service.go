@@ -154,6 +154,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, userAgent, ipAddres
 	rotatedSession, err := s.repo.RotateSessionToken(
 		ctx,
 		session.ID,
+		tokenHash,
 		hashRefreshToken(refreshSecret),
 		userAgent,
 		ipAddress,
@@ -249,21 +250,15 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		}
 		return err
 	}
-	reset, err := s.repo.GetActivePasswordReset(ctx, stored.User.ID)
+	reset, err := s.repo.ClaimPasswordResetAttempt(ctx, stored.User.ID, maxResetCodeAttempts)
 	if err != nil {
 		if errors.Is(err, ErrRepositoryNotFound) {
 			return ErrInvalidResetCode
 		}
 		return err
 	}
-	if reset.Attempts >= maxResetCodeAttempts {
-		return ErrInvalidResetCode
-	}
 	expected := s.hashResetCode(stored.User.ID, strings.TrimSpace(code))
 	if !hmac.Equal([]byte(expected), []byte(reset.CodeHash)) {
-		if err := s.repo.IncrementPasswordResetAttempts(ctx, reset.ID); err != nil {
-			return err
-		}
 		return ErrInvalidResetCode
 	}
 
@@ -317,6 +312,11 @@ func (s *Service) DeleteAccount(ctx context.Context, userID, password string) er
 		s.sessions.DisconnectUser(userID)
 	}
 	return nil
+}
+
+// IsSessionActive implements middleware.SessionChecker.
+func (s *Service) IsSessionActive(ctx context.Context, sessionID, userID string) (bool, error) {
+	return s.repo.IsSessionActive(ctx, sessionID, userID)
 }
 
 func (s *Service) hashResetCode(userID, code string) string {

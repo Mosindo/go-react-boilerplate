@@ -44,6 +44,10 @@ func (r *PGRepository) Access(ctx context.Context, conversationID, userID string
 		  ON peer.conversation_id = m.conversation_id AND peer.user_id <> $2
 		WHERE m.conversation_id = $1
 		  AND (m.user_a_id = $2 OR m.user_b_id = $2)
+		  AND NOT EXISTS (
+		        SELECT 1 FROM blocks b
+		         WHERE (b.blocker_user_id = m.user_a_id AND b.blocked_user_id = m.user_b_id)
+		            OR (b.blocker_user_id = m.user_b_id AND b.blocked_user_id = m.user_a_id))
 	`, conversationID, userID).Scan(&a.MatchID, &a.PeerID, &a.PeerLastReadAt, &a.MyLastReadAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Access{}, ErrConversationNotFound

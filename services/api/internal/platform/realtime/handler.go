@@ -29,7 +29,7 @@ type authMessage struct {
 // token never lands in proxy or access logs. Because auth is token based (no
 // cookies), cross-site WebSocket hijacking is not possible and any Origin is
 // accepted.
-func Handler(hub *Hub, jwtSecret []byte) gin.HandlerFunc {
+func Handler(hub *Hub, jwtSecret []byte, sessions middleware.SessionChecker) gin.HandlerFunc {
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 4096,
@@ -50,7 +50,7 @@ func Handler(hub *Hub, jwtSecret []byte) gin.HandlerFunc {
 			conn.closeWith(websocket.ClosePolicyViolation, "auth required")
 			return
 		}
-		claims, err := middleware.ParseAccessToken(jwtSecret, auth.Token)
+		claims, err := middleware.Authenticate(c.Request.Context(), jwtSecret, sessions, auth.Token)
 		if err != nil {
 			conn.closeWith(4401, "invalid token")
 			return
@@ -62,7 +62,9 @@ func Handler(hub *Hub, jwtSecret []byte) gin.HandlerFunc {
 		cl.close = func(reason string) {
 			once.Do(func() {
 				close(done)
-				conn.closeWith(websocket.CloseNormalClosure, reason)
+				// Never block the publisher: a stalled write may hold the
+				// connection mutex for up to writeTimeout.
+				go conn.closeWith(websocket.CloseNormalClosure, reason)
 			})
 		}
 		hub.register(cl)
@@ -114,7 +116,11 @@ func (w *wsConn) ping() error {
 }
 
 func (w *wsConn) closeWith(code int, reason string) {
-	w.mu.Lock()
+	// Best effort close frame with a short deadline, then drop the socket.
+	if !w.mu.TryLock() {
+		_ = w.conn.Close()
+		return
+	}
 	_ = w.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
 	w.mu.Unlock()
 	_ = w.conn.Close()

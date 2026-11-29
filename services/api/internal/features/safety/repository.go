@@ -31,7 +31,19 @@ func NewPGRepository(dbPool *pgxpool.Pool) *PGRepository {
 
 // blockTx inserts the block and removes any match between the pair (the
 // conversation delete cascades to the match and its messages).
+func pairKey(a, b string) string {
+	if a < b {
+		return a + ":" + b
+	}
+	return b + ":" + a
+}
+
 func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (*EndedMatch, error) {
+	// Same lock as matching.Decide: a like and a block on the same pair are
+	// serialised, so a match can never be created next to a block.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pair:' || $1, 0))`, pairKey(blockerID, blockedID)); err != nil {
+		return nil, err
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, blockedID).Scan(&exists); err != nil {
 		return nil, err
@@ -42,6 +54,14 @@ func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (*Ende
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO blocks (blocker_user_id, blocked_user_id) VALUES ($1, $2)
 		ON CONFLICT DO NOTHING
+	`, blockerID, blockedID); err != nil {
+		return nil, err
+	}
+	// Drop notifications that mention the other person (likes, matches).
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM notifications
+		WHERE (user_id::text = $1 AND data->>'userId' = $2)
+		   OR (user_id::text = $2 AND data->>'userId' = $1)
 	`, blockerID, blockedID); err != nil {
 		return nil, err
 	}

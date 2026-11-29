@@ -254,3 +254,39 @@ func TestDeleteAccountRequiresPassword(t *testing.T) {
 		t.Fatalf("user must be gone, got %v", err)
 	}
 }
+
+func TestPasswordResetConcurrentGuessesAreCapped(t *testing.T) {
+	pool := setupFeaturesTestDB(t)
+	defer pool.Close()
+
+	outbox := &captureMailer{}
+	svc := NewService(NewPGRepository(pool), []byte("services-test-secret")).WithMailer(outbox)
+	email := uniqueEmail("resetrace")
+	defer cleanupUsers(t, pool, []string{email})
+	ctx := context.Background()
+	if _, _, err := svc.Register(ctx, email, "Password123", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RequestPasswordReset(ctx, email); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	for i := 0; i < 20; i++ {
+		go func() {
+			_ = svc.ResetPassword(ctx, email, "999999x"[:6], "NewPassword456")
+			done <- struct{}{}
+		}()
+	}
+	for i := 0; i < 20; i++ {
+		<-done
+	}
+	var attempts int
+	if err := pool.QueryRow(ctx, `
+		SELECT pr.attempts FROM password_resets pr JOIN users u ON u.id = pr.user_id
+		WHERE u.email = $1 ORDER BY pr.created_at DESC LIMIT 1`, email).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts > maxResetCodeAttempts {
+		t.Fatalf("attempts must be capped at %d, got %d", maxResetCodeAttempts, attempts)
+	}
+}

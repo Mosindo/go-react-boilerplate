@@ -94,7 +94,8 @@ func (h *Hub) unregister(c *client) {
 }
 
 // Publish delivers an event to every live connection of userID without ever
-// blocking the caller; a connection whose buffer is full is dropped.
+// blocking the caller; a connection whose buffer is full is dropped (its
+// close runs asynchronously).
 func (h *Hub) Publish(userID string, event Event) {
 	h.mu.RLock()
 	set := h.users[userID]

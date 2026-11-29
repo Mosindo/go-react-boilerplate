@@ -316,8 +316,13 @@ Erreurs : `{"error": "...", "code": "..."}`. Listes paginées par `limit` (born�
 
 ## Sécurité et vie privée
 
-- JWT HS256 strict (algorithme, type de méthode, expiration obligatoire, claims non vides), refresh tokens hachés
-  et rotatifs, bcrypt, politique de mot de passe identique client/serveur.
+- JWT HS256 strict (algorithme, type de méthode, expiration obligatoire, claims non vides) **et session vérifiée à
+  chaque requête et connexion WebSocket** : déconnexion, réinitialisation du mot de passe ou suppression du compte
+  coupent l'accès immédiatement. Refresh tokens hachés, rotatifs, utilisables une seule fois (même en concurrence).
+- bcrypt, politique de mot de passe identique client/serveur ; codes de récupération limités à 5 essais de façon
+  atomique.
+- Like et blocage d'une même paire sont sérialisés : un match ne peut pas survivre à un blocage simultané ; le
+  blocage efface aussi les notifications qui mentionnent l'autre personne.
 - Autorisations vérifiées côté serveur sur chaque ressource : un non-membre reçoit 404 sur une conversation,
   une photo, une notification ou un match qui ne lui appartient pas (pas de fuite d'existence).
 - Validation stricte de toutes les entrées (bindings + validation métier + contraintes SQL), corps JSON limités à
@@ -327,7 +332,7 @@ Erreurs : `{"error": "...", "code": "..."}`. Listes paginées par `limit` (born�
 - En-têtes de sécurité, CORS restreint, logs sans secrets (tokens et mots de passe masqués).
 - Aucun email ni date de naissance ni coordonnée dans les profils publics.
 - Suppression de compte en cascade (profil, photos sur disque, likes, matchs, conversations, messages, sessions,
-  notifications, blocages).
+  notifications, blocages), y compris les notifications d'autres membres qui la mentionnaient.
 
 ## Limites connues et évolutions
 
@@ -335,5 +340,7 @@ Erreurs : `{"error": "...", "code": "..."}`. Listes paginées par `limit` (born�
   sur Postgres `LISTEN/NOTIFY` ou Redis et partager le rate limiting.
 - Le stockage des photos est local (interface `storage.Storage`) : une implémentation S3 compatible s'ajoute sans
   toucher aux features.
+- Les URLs de photos signées restent valides jusqu'à leur expiration (6 à 12 h) même après un blocage ; elles ne
+  sont plus émises ensuite.
 - Les signalements sont enregistrés (`reports`, statut `open`) mais il n'existe pas encore d'interface de modération.
 - Notifications push natives à ajouter (Expo Notifications) pour prévenir hors de l'application.

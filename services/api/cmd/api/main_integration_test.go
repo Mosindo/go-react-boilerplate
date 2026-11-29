@@ -770,3 +770,64 @@ func TestConcurrentMutualLikesCreateSingleMatch(t *testing.T) {
 		t.Fatalf("expected exactly one match, got %d", count)
 	}
 }
+
+func TestRevokedSessionsLoseAccessImmediately(t *testing.T) {
+	h := newHarness(t, generousLimits())
+	email := fmt.Sprintf("revoke_%d@hearth.test", time.Now().UnixNano())
+	h.emails = append(h.emails, email)
+	r := h.do(http.MethodPost, "/auth/register", "", map[string]string{"email": email, "password": "Password123"})
+	h.expect(r, http.StatusCreated, "register")
+	var auth struct {
+		AccessToken  string `json:"accessToken"`
+		RefreshToken string `json:"refreshToken"`
+	}
+	r.decode(t, &auth)
+	h.expect(h.do(http.MethodGet, "/me", auth.AccessToken, nil), http.StatusOK, "me before logout")
+
+	// A refresh token can be used only once, even concurrently.
+	results := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			results <- h.do(http.MethodPost, "/auth/refresh", "", map[string]string{"refreshToken": auth.RefreshToken}).Status
+		}()
+	}
+	ok := 0
+	for i := 0; i < 2; i++ {
+		if <-results == http.StatusOK {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("refresh token reuse must succeed exactly once, got %d", ok)
+	}
+
+	// Logging out revokes the session: its access token stops working at once.
+	r = h.do(http.MethodPost, "/auth/login", "", map[string]string{"email": email, "password": "Password123"})
+	h.expect(r, http.StatusOK, "login")
+	var second struct {
+		AccessToken  string `json:"accessToken"`
+		RefreshToken string `json:"refreshToken"`
+	}
+	r.decode(t, &second)
+	h.expect(h.do(http.MethodPost, "/auth/logout", "", map[string]string{"refreshToken": second.RefreshToken}), http.StatusNoContent, "logout")
+	h.expect(h.do(http.MethodGet, "/me", second.AccessToken, nil), http.StatusUnauthorized, "access token after logout")
+}
+
+func TestBlockRemovesNotificationsAboutTheOtherPerson(t *testing.T) {
+	h := newHarness(t, generousLimits())
+	ines := h.register("ines")
+	jules := h.register("jules")
+	h.onboard(ines, "Inès", "woman", []string{"man"}, 47.21, -1.55, nil)
+	h.onboard(jules, "Jules", "man", []string{"woman"}, 47.22, -1.55, nil)
+	h.expect(h.do(http.MethodPost, "/likes", ines.Token, map[string]any{"userId": jules.UserID, "action": "like"}), http.StatusCreated, "like")
+	h.expect(h.do(http.MethodPost, "/likes", jules.Token, map[string]any{"userId": ines.UserID, "action": "like"}), http.StatusCreated, "match")
+	h.expect(h.do(http.MethodPost, "/blocks", jules.Token, map[string]any{"userId": ines.UserID}), http.StatusNoContent, "block")
+	r := h.do(http.MethodGet, "/notifications", ines.Token, nil)
+	if strings.Contains(string(r.Body), jules.UserID) || strings.Contains(string(r.Body), "Jules") {
+		t.Fatalf("notifications must not mention a person who blocked you: %s", string(r.Body))
+	}
+	r = h.do(http.MethodGet, "/matches", ines.Token, nil)
+	if strings.Contains(string(r.Body), jules.UserID) {
+		t.Fatalf("blocked pair must not be listed as a match")
+	}
+}
