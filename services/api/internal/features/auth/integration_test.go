@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	chatfeature "example.com/api/internal/features/chat"
-	usersfeature "example.com/api/internal/features/users"
 	"example.com/api/internal/platform/db"
+	"example.com/api/internal/platform/mailer"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -102,126 +102,6 @@ func TestAuthServiceRegisterLoginMe(t *testing.T) {
 	}
 }
 
-func TestUsersServiceListAndGetByID(t *testing.T) {
-	pool := setupFeaturesTestDB(t)
-	defer pool.Close()
-
-	authRepo := NewPGRepository(pool)
-	authSvc := NewService(authRepo, []byte("services-test-secret"))
-	usersRepo := usersfeature.NewPGRepository(pool)
-	usersSvc := usersfeature.NewService(usersRepo)
-
-	email1 := uniqueEmail("users1")
-	email2 := uniqueEmail("users2")
-	email3 := uniqueEmail("users3")
-	password := "Password123"
-	defer cleanupUsers(t, pool, []string{email1, email2, email3})
-
-	_, user1, err := authSvc.Register(context.Background(), email1, password, "", "")
-	if err != nil {
-		t.Fatalf("register user1: %v", err)
-	}
-	_, user2, err := authSvc.Register(context.Background(), email2, password, "", "")
-	if err != nil {
-		t.Fatalf("register user2: %v", err)
-	}
-	_, user3, err := authSvc.Register(context.Background(), email3, password, "", "")
-	if err != nil {
-		t.Fatalf("register user3: %v", err)
-	}
-
-	listed, err := usersSvc.ListWithPagination(context.Background(), user1.OrganizationID, 10, 0)
-	if err != nil {
-		t.Fatalf("list users: %v", err)
-	}
-	if !containsUser(listed, user1.ID) || !containsUser(listed, user2.ID) || !containsUser(listed, user3.ID) {
-		t.Fatalf("expected user list to contain all registered users")
-	}
-
-	gotUser, err := usersSvc.GetByID(context.Background(), user1.OrganizationID, user2.ID)
-	if err != nil {
-		t.Fatalf("get user by id: %v", err)
-	}
-	if gotUser.Email != email2 {
-		t.Fatalf("expected user email %q, got %q", email2, gotUser.Email)
-	}
-	if gotUser.OrganizationID != user1.OrganizationID {
-		t.Fatalf("expected user organization id %s, got %s", user1.OrganizationID, gotUser.OrganizationID)
-	}
-
-	_, err = usersSvc.GetByID(context.Background(), user1.OrganizationID, "00000000-0000-0000-0000-000000000000")
-	if !errors.Is(err, usersfeature.ErrUserNotFound) {
-		t.Fatalf("expected users ErrUserNotFound, got %v", err)
-	}
-}
-
-func TestChatServiceSendAndListFlow(t *testing.T) {
-	pool := setupFeaturesTestDB(t)
-	defer pool.Close()
-
-	authRepo := NewPGRepository(pool)
-	authSvc := NewService(authRepo, []byte("services-test-secret"))
-	chatRepo := chatfeature.NewPGRepository(pool)
-	chatSvc := chatfeature.NewService(chatRepo)
-
-	email1 := uniqueEmail("chat1")
-	email2 := uniqueEmail("chat2")
-	email3 := uniqueEmail("chat3")
-	password := "Password123"
-	defer cleanupUsers(t, pool, []string{email1, email2, email3})
-
-	_, user1, err := authSvc.Register(context.Background(), email1, password, "", "")
-	if err != nil {
-		t.Fatalf("register user1: %v", err)
-	}
-	_, user2, err := authSvc.Register(context.Background(), email2, password, "", "")
-	if err != nil {
-		t.Fatalf("register user2: %v", err)
-	}
-	_, user3, err := authSvc.Register(context.Background(), email3, password, "", "")
-	if err != nil {
-		t.Fatalf("register user3: %v", err)
-	}
-
-	_, err = chatSvc.SendMessage(context.Background(), user1.OrganizationID, user1.ID, "00000000-0000-0000-0000-000000000000", "should fail")
-	if !errors.Is(err, chatfeature.ErrUserNotFound) {
-		t.Fatalf("expected ErrUserNotFound for missing recipient, got %v", err)
-	}
-
-	_, err = chatSvc.SendMessage(context.Background(), user1.OrganizationID, user1.ID, user2.ID, "   ")
-	if !errors.Is(err, chatfeature.ErrMessageContentNeeded) {
-		t.Fatalf("expected ErrMessageContentNeeded, got %v", err)
-	}
-
-	sentToUser2, err := chatSvc.SendMessage(context.Background(), user1.OrganizationID, user1.ID, user2.ID, "hello service chat")
-	if err != nil {
-		t.Fatalf("send message to user2: %v", err)
-	}
-	if sentToUser2.Content != "hello service chat" {
-		t.Fatalf("unexpected sent message content: %q", sentToUser2.Content)
-	}
-
-	if _, err := chatSvc.SendMessage(context.Background(), user1.OrganizationID, user1.ID, user3.ID, "hello third user"); err != nil {
-		t.Fatalf("send message to user3: %v", err)
-	}
-
-	messages, err := chatSvc.ListMessages(context.Background(), user1.OrganizationID, user1.ID, user2.ID)
-	if err != nil {
-		t.Fatalf("list messages: %v", err)
-	}
-	if len(messages) == 0 {
-		t.Fatalf("expected at least one message")
-	}
-
-	chats, err := chatSvc.ListChats(context.Background(), user1.OrganizationID, user1.ID)
-	if err != nil {
-		t.Fatalf("list chats: %v", err)
-	}
-	if !containsChatSummary(chats, user2.ID) || !containsChatSummary(chats, user3.ID) {
-		t.Fatalf("expected chats list to include both conversation users")
-	}
-}
-
 func setupFeaturesTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -258,20 +138,119 @@ func cleanupUsers(t *testing.T, pool *pgxpool.Pool, emails []string) {
 	}
 }
 
-func containsUser(users []usersfeature.User, userID string) bool {
-	for _, user := range users {
-		if user.ID == userID {
-			return true
-		}
-	}
-	return false
+type captureMailer struct {
+	messages []mailer.Message
 }
 
-func containsChatSummary(chats []chatfeature.ChatSummary, userID string) bool {
-	for _, chat := range chats {
-		if chat.UserID == userID {
-			return true
-		}
+func (m *captureMailer) Send(_ context.Context, msg mailer.Message) error {
+	m.messages = append(m.messages, msg)
+	return nil
+}
+
+var codePattern = regexp.MustCompile(`\b(\d{6})\b`)
+
+func TestPasswordResetFlow(t *testing.T) {
+	pool := setupFeaturesTestDB(t)
+	defer pool.Close()
+
+	outbox := &captureMailer{}
+	svc := NewService(NewPGRepository(pool), []byte("services-test-secret")).WithMailer(outbox)
+	email := uniqueEmail("reset")
+	defer cleanupUsers(t, pool, []string{email})
+	ctx := context.Background()
+
+	if _, _, err := svc.Register(ctx, email, "Password123", "", ""); err != nil {
+		t.Fatalf("register: %v", err)
 	}
-	return false
+	if err := svc.RequestPasswordReset(ctx, "unknown_"+email); err != nil {
+		t.Fatalf("unknown email must not error: %v", err)
+	}
+	if len(outbox.messages) != 0 {
+		t.Fatalf("no email should be sent for unknown accounts")
+	}
+	if err := svc.RequestPasswordReset(ctx, email); err != nil {
+		t.Fatalf("request reset: %v", err)
+	}
+	if len(outbox.messages) != 1 {
+		t.Fatalf("expected one email, got %d", len(outbox.messages))
+	}
+	code := codePattern.FindString(outbox.messages[0].Body)
+	if code == "" {
+		t.Fatalf("no code in email body")
+	}
+	wrong := "000000"
+	if code == wrong {
+		wrong = "111111"
+	}
+	if err := svc.ResetPassword(ctx, email, wrong, "NewPassword456"); !errors.Is(err, ErrInvalidResetCode) {
+		t.Fatalf("expected invalid code, got %v", err)
+	}
+	if err := svc.ResetPassword(ctx, email, code, "short"); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("expected weak password, got %v", err)
+	}
+	if err := svc.ResetPassword(ctx, email, code, "NewPassword456"); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if err := svc.ResetPassword(ctx, email, code, "NewPassword789"); !errors.Is(err, ErrInvalidResetCode) {
+		t.Fatalf("code must be single use, got %v", err)
+	}
+	if _, _, err := svc.Login(ctx, email, "Password123", "", ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("old password must stop working, got %v", err)
+	}
+	if _, _, err := svc.Login(ctx, email, "NewPassword456", "", ""); err != nil {
+		t.Fatalf("login with new password: %v", err)
+	}
+}
+
+func TestPasswordResetAttemptLimit(t *testing.T) {
+	pool := setupFeaturesTestDB(t)
+	defer pool.Close()
+
+	outbox := &captureMailer{}
+	svc := NewService(NewPGRepository(pool), []byte("services-test-secret")).WithMailer(outbox)
+	email := uniqueEmail("resetlimit")
+	defer cleanupUsers(t, pool, []string{email})
+	ctx := context.Background()
+
+	if _, _, err := svc.Register(ctx, email, "Password123", "", ""); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := svc.RequestPasswordReset(ctx, email); err != nil {
+		t.Fatal(err)
+	}
+	code := codePattern.FindString(outbox.messages[0].Body)
+	wrong := "000000"
+	if code == wrong {
+		wrong = "111111"
+	}
+	for i := 0; i < maxResetCodeAttempts; i++ {
+		_ = svc.ResetPassword(ctx, email, wrong, "NewPassword456")
+	}
+	if err := svc.ResetPassword(ctx, email, code, "NewPassword456"); !errors.Is(err, ErrInvalidResetCode) {
+		t.Fatalf("code must be locked after too many attempts, got %v", err)
+	}
+}
+
+func TestDeleteAccountRequiresPassword(t *testing.T) {
+	pool := setupFeaturesTestDB(t)
+	defer pool.Close()
+
+	svc := NewService(NewPGRepository(pool), []byte("services-test-secret"))
+	email := uniqueEmail("delete")
+	defer cleanupUsers(t, pool, []string{email})
+	ctx := context.Background()
+
+	_, user, err := svc.Register(ctx, email, "Password123", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteAccount(ctx, user.ID, "WrongPassword1"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected invalid credentials, got %v", err)
+	}
+	if err := svc.DeleteAccount(ctx, user.ID, "Password123"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := svc.Me(ctx, user.ID); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("user must be gone, got %v", err)
+	}
 }

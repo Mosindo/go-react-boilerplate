@@ -46,6 +46,19 @@ type Repository interface {
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error)
 	RotateSessionToken(ctx context.Context, sessionID, nextTokenHash, userAgent, ipAddress string, expiresAt, usedAt time.Time) (StoredSession, error)
 	RevokeSessionByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
+	GetPasswordHash(ctx context.Context, userID string) (string, error)
+	CreatePasswordReset(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
+	GetActivePasswordReset(ctx context.Context, userID string) (StoredPasswordReset, error)
+	IncrementPasswordResetAttempts(ctx context.Context, resetID string) error
+	CompletePasswordReset(ctx context.Context, resetID, userID, passwordHash string) error
+	DeleteUser(ctx context.Context, userID string) error
+}
+
+type StoredPasswordReset struct {
+	ID       string
+	UserID   string
+	CodeHash string
+	Attempts int
 }
 
 type PGRepository struct {
@@ -213,6 +226,120 @@ func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash s
 		return ErrRepositorySessionGone
 	}
 	return nil
+}
+
+func (r *PGRepository) GetPasswordHash(ctx context.Context, userID string) (string, error) {
+	var hash string
+	err := r.dbPool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, userID).Scan(&hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrRepositoryNotFound
+	}
+	return hash, err
+}
+
+// CreatePasswordReset invalidates any previous pending code for the user and
+// stores the new one, so only the latest emailed code works.
+func (r *PGRepository) CreatePasswordReset(ctx context.Context, userID, codeHash string, expiresAt time.Time) error {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE password_resets SET used_at = NOW()
+		WHERE user_id = $1 AND used_at IS NULL
+	`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO password_resets (user_id, code_hash, expires_at)
+		VALUES ($1, $2, $3)
+	`, userID, codeHash, expiresAt); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PGRepository) GetActivePasswordReset(ctx context.Context, userID string) (StoredPasswordReset, error) {
+	var reset StoredPasswordReset
+	err := r.dbPool.QueryRow(ctx, `
+		SELECT id, user_id, code_hash, attempts
+		FROM password_resets
+		WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, userID).Scan(&reset.ID, &reset.UserID, &reset.CodeHash, &reset.Attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StoredPasswordReset{}, ErrRepositoryNotFound
+	}
+	return reset, err
+}
+
+func (r *PGRepository) IncrementPasswordResetAttempts(ctx context.Context, resetID string) error {
+	_, err := r.dbPool.Exec(ctx, `UPDATE password_resets SET attempts = attempts + 1 WHERE id = $1`, resetID)
+	return err
+}
+
+// CompletePasswordReset changes the password, consumes the code and revokes
+// every session so a compromised device is signed out.
+func (r *PGRepository) CompletePasswordReset(ctx context.Context, resetID, userID, passwordHash string) error {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE password_resets SET used_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND used_at IS NULL
+	`, resetID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRepositoryNotFound
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1
+	`, userID, passwordHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL
+	`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// DeleteUser removes the account. Foreign keys cascade to profile, photos,
+// preferences, likes, matches, conversations membership, messages, sessions,
+// notifications and blocks; reports keep a NULL reference for moderation.
+func (r *PGRepository) DeleteUser(ctx context.Context, userID string) error {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Conversations are shared rows; remove the ones this user belongs to so
+	// the peer does not keep an orphaned thread.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM conversations c
+		USING conversation_participants cp
+		WHERE cp.conversation_id = c.id AND cp.user_id = $1
+	`, userID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRepositoryNotFound
+	}
+	return tx.Commit(ctx)
 }
 
 func isUniqueViolation(err error) bool {
