@@ -87,6 +87,7 @@ type Card struct {
 	SharedInterests  int           `json:"sharedInterests"`
 	Photos           []photos.View `json:"photos"`
 	DistanceKm       *int          `json:"distanceKm"`
+	IsDemo           bool          `json:"isDemo"`
 }
 
 // --- HTTP payloads ---

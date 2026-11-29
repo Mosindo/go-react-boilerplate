@@ -177,6 +177,7 @@ func (s *Service) Cards(ctx context.Context, viewerID string, userIDs []string) 
 			RelationshipGoal: row.RelationshipGoal,
 			Interests:        interests[id],
 			Photos:           photoViews[id],
+			IsDemo:           row.IsDemo,
 		}
 		if card.Interests == nil {
 			card.Interests = []Interest{}

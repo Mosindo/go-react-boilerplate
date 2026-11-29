@@ -28,6 +28,7 @@ type CardRow struct {
 	HeightCm         *int
 	RelationshipGoal *string
 	DistanceKm       *float64
+	IsDemo           bool
 }
 
 type UserInterest struct {
@@ -212,8 +213,10 @@ func (r *PGRepository) CardRows(ctx context.Context, viewerID string, userIDs []
 		       p.height_cm, p.relationship_goal,
 		       CASE WHEN p.show_distance AND v.latitude IS NOT NULL AND p.latitude IS NOT NULL
 		            THEN distance_km(v.latitude, v.longitude, p.latitude, p.longitude)
-		       END
+		       END,
+		       u.is_demo
 		FROM profiles p
+		JOIN users u ON u.id = p.user_id
 		LEFT JOIN profiles v ON v.user_id = $1
 		WHERE p.user_id = ANY($2::uuid[])
 	`, viewerID, userIDs)
@@ -225,7 +228,7 @@ func (r *PGRepository) CardRows(ctx context.Context, viewerID string, userIDs []
 	for rows.Next() {
 		var c CardRow
 		if err := rows.Scan(&c.UserID, &c.FirstName, &c.Birthdate, &c.Gender, &c.Bio, &c.JobTitle, &c.Education, &c.City,
-			&c.HeightCm, &c.RelationshipGoal, &c.DistanceKm); err != nil {
+			&c.HeightCm, &c.RelationshipGoal, &c.DistanceKm, &c.IsDemo); err != nil {
 			return nil, err
 		}
 		items = append(items, c)
