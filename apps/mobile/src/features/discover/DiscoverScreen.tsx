@@ -23,6 +23,9 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
   const seen = useRef(new Set<string>());
   const [queue, setQueue] = useState<ProfileCard[]>([]);
   const [exhausted, setExhausted] = useState(false);
+  // True when the last fetch brought nothing new (e.g. only cards whose
+  // decision is still in flight): avoids refetch loops until the next decision.
+  const [stalled, setStalled] = useState(false);
   const decide = useDecide();
   const setLocation = useSetLocation();
   const notifications = useNotifications();
@@ -34,13 +37,16 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
   });
 
   // Merge each batch into the local queue, skipping profiles already shown.
+  // dataUpdatedAt changes on every successful fetch, even with identical data.
+  const { data, dataUpdatedAt } = discover;
   useEffect(() => {
-    if (!discover.data) return;
-    const fresh = discover.data.profiles.filter((p) => !seen.current.has(p.userId));
+    if (!data) return;
+    const fresh = data.profiles.filter((p) => !seen.current.has(p.userId));
     fresh.forEach((p) => seen.current.add(p.userId));
-    setExhausted(discover.data.profiles.length === 0);
+    setExhausted(data.profiles.length === 0);
+    setStalled(fresh.length === 0);
     if (fresh.length > 0) setQueue((q) => [...q, ...fresh]);
-  }, [discover.data]);
+  }, [data, dataUpdatedAt]);
 
   // Warm the image cache for the next cards.
   useEffect(() => {
@@ -53,8 +59,8 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
 
   const { refetch, isFetching } = discover;
   useEffect(() => {
-    if (queue.length <= 2 && !isFetching && !exhausted && discover.data?.readiness.ready) void refetch();
-  }, [queue.length, isFetching, exhausted, refetch, discover.data?.readiness.ready]);
+    if (queue.length <= 2 && !isFetching && !exhausted && !stalled && data?.readiness.ready) void refetch();
+  }, [queue.length, isFetching, exhausted, stalled, refetch, data?.readiness.ready]);
 
   useFocusEffect(
     useCallback(() => {
@@ -66,6 +72,7 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
   const onDecide = useCallback(
     (card: ProfileCard, action: Decision) => {
       setQueue((q) => q.filter((c) => c.userId !== card.userId));
+      setStalled(false);
       if (action === "like") void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
       decide.mutate(
         { userId: card.userId, action },
@@ -148,6 +155,7 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
         secondaryLabel="Actualiser"
         onSecondary={() => {
           setExhausted(false);
+          setStalled(false);
           void refetch();
         }}
         testID="discover-empty"

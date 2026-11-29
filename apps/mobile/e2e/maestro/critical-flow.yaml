@@ -22,7 +22,7 @@ name: Hearth critical flow
 # The partner already liked the test user: find them and like back.
 - repeat:
     while:
-      notVisible: ${PARTNER_NAME}, 33
+      notVisible: "${PARTNER_NAME}, .*"
     times: 20
     commands:
       - tapOn:

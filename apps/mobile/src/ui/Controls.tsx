@@ -1,5 +1,5 @@
 import React, { type ReactNode } from "react";
-import { Pressable, StyleSheet, Switch, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Switch, View } from "react-native";
 import { useTheme } from "../theme";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
@@ -88,6 +88,8 @@ export function SwitchRow({
         trackColor={{ true: colors.accent, false: colors.borderStrong }}
         thumbColor={colors.surface}
         testID={testID}
+        // react-native-web colors the active thumb separately.
+        {...(Platform.OS === "web" ? ({ activeThumbColor: colors.surface } as object) : null)}
       />
     </View>
   );

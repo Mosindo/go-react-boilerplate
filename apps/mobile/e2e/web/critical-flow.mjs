@@ -100,7 +100,7 @@ async function likeFromDiscover(page, name) {
     if (text.includes(name)) {
       await shot(page, "alice-discover");
       await page.getByTestId("discover-like").click();
-      await page.getByText(`${name}, 33`).waitFor({ state: "detached", timeout: 15_000 });
+      await page.getByText(new RegExp(`^${name}, \\d+$`)).waitFor({ state: "detached", timeout: 15_000 });
       return;
     }
     await page.getByTestId("discover-pass").click();
