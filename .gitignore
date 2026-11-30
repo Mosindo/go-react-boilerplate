@@ -57,3 +57,6 @@ apps/mobile/.e2e/
 # Local photo storage
 services/api/data/
 data/uploads/
+
+# E2E artifacts
+apps/mobile/e2e-failure-*.png

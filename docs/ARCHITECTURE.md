@@ -1,173 +1,102 @@
-# go-react-saas Architecture
+# Architecture de Lueur
 
-This document explains how `go-react-saas` is organized so new developers and AI agents can quickly navigate the repository, understand responsibilities, and extend the system without breaking its boundaries.
+Ce document décrit l'organisation du code pour que développeurs et agents puissent faire évoluer
+l'application sans casser ses frontières.
 
-## 1. Monorepo Structure
-
-The repository is organized into a small number of top-level directories:
-
-- `apps/`: frontend applications
-- `services/`: backend services
-- `infra/`: local infrastructure and container orchestration
-- `scripts/`: smoke tests, QA helpers, and local automation
-- `docs/`: architecture and contributor-facing documentation
-
-At the moment, the main applications are:
-- `apps/mobile`: React Native mobile client
-- `services/api`: Go API
-
-This layout keeps frontend, backend, infrastructure, and documentation concerns separated while still living in one repository.
-
-## 2. Backend Architecture
-
-The backend uses a feature-first architecture in Go with Gin.
+## 1. Vue d'ensemble
 
 ```text
-services/api/
-├─ cmd/api/main.go
-└─ internal/
-   ├─ platform/
-   │  ├─ config/
-   │  ├─ db/
-   │  ├─ middleware/
-   │  ├─ logger/
-   │  └─ errors/
-   └─ features/
-      ├─ auth/
-      ├─ billing/
-      ├─ users/
-      ├─ files/
-      ├─ chat/
-      ├─ posts/
-      ├─ comments/
-      └─ notifications/
+ Expo app (iOS / Android / web)
+   │  REST JSON (Bearer JWT)          WebSocket (ticket à usage unique)
+   ▼                                   ▼
+ API Go (Gin) ── features ── platform ──► PostgreSQL (pgxpool unique)
+                                        └► stockage photos (disque local)
 ```
 
-`cmd/api/main.go` is the composition root. It wires the application together by loading configuration, opening the database, registering feature routes, and starting the HTTP server.
+Un seul serveur HTTP (Gin), un seul pool de connexions, aucune connexion par requête, aucun ORM.
 
-Each feature folder groups everything needed for that domain. Instead of scattering handlers, services, and repositories across separate global folders, the code stays close to the feature it belongs to.
-
-Current notable backend modules:
-- `auth`: registration, login, refresh, logout, `/me`, JWT access tokens, refresh-token sessions
-- `billing`: checkout and webhook handling for subscription lifecycle
-- `users`: tenant-scoped directory access
-- `chat`, `posts`, `comments`: tenant-scoped shared content flows
-
-Each backend feature follows the same structure:
-- `handler.go`: receives HTTP requests, validates input, and returns HTTP responses
-- `service.go`: contains business rules and orchestration
-- `repository.go`: contains explicit PostgreSQL queries and persistence logic
-- `model.go`: defines domain, request, and response models
-- `routes.go`: registers the feature's endpoints with Gin
-
-This pattern improves maintainability because:
-- feature code is easier to find
-- boundaries are explicit
-- business logic stays out of handlers
-- SQL stays out of handlers and services
-- new modules can follow a predictable template
-
-## 3. Platform Layer
-
-The `platform` layer contains infrastructure shared by all backend features.
-
-- `config/`: loads runtime configuration from environment variables such as `DATABASE_URL`, `JWT_SECRET`, `PORT`, and optional Stripe billing keys
-- `db/`: initializes the PostgreSQL connection pool and runs embedded migrations
-- `middleware/`: contains reusable HTTP middleware such as auth checks, request metadata handling, and logging hooks
-- `logger/`: provides shared logging utilities so features do not each invent their own logging style
-- `errors/`: provides shared API error types and helpers for consistent error responses
-
-The purpose of this layer is to centralize technical infrastructure so feature modules stay focused on domain behavior.
-
-## 4. Database Design
-
-The API uses PostgreSQL with explicit SQL queries. There is no ORM.
-
-This is an intentional choice:
-- SQL stays visible and reviewable
-- query behavior is explicit
-- performance characteristics are easier to reason about
-- schema changes stay close to the database design
-
-The generic modules rely on core tables such as:
-- `users`: account records and identity data
-- `organizations`: tenant identity for multi-tenant SaaS isolation
-- `subscriptions`: billing state linked to organizations
-- `sessions`: refresh-token session persistence
-- `posts`: generic user-generated content
-- `comments`: responses attached to posts
-- `conversations`: chat threads
-- `messages`: individual chat messages
-- `notifications`: system or user-facing notifications
-- `files`: uploaded file metadata and ownership
-
-Related support tables such as `conversation_participants` and `votes` extend these core capabilities.
-
-Multi-tenant isolation is centered on `organizations`:
-- users belong to an `organization_id`
-- subscriptions belong to an `organization_id`
-- tenant-scoped repository queries limit shared content and chat access by organization
-
-## 5. Frontend Architecture
-
-The mobile frontend lives under `apps/mobile/src/`:
+## 2. Backend (`services/api`)
 
 ```text
-apps/mobile/src/
-├─ api/
-├─ hooks/
-├─ components/
-├─ screens/
-├─ store/
-├─ theme/
-└─ utils/
+cmd/api/main.go          composition : config → pool → migrations → stores → features → routes
+cmd/seed/main.go         profils de démonstration
+internal/platform/
+  config/                variables d'environnement validées (APP_ENV, JWT_SECRET, SMTP…)
+  db/                    connexion avec retry, migrations versionnées embarquées
+  apperr/                erreurs métier typées (Invalid, NotFound, Conflict, Forbidden…)
+  httpx/                 enveloppe d'erreur unique, pagination, validation d'UUID
+  middleware/            en-têtes de sécurité, CORS, request-id, logs, auth JWT + session
+  ratelimit/             token bucket en mémoire (par IP ou par membre)
+  storage/               interface Store + implémentation disque (clés validées)
+  imaging/               validation et réencodage des photos (EXIF supprimé, orientation)
+  media/                 URL signées HMAC pour servir les photos
+  mailer/                SMTP ou journalisation en développement
+  realtime/              hub WebSocket, tickets, handler
+  logger/                logs JSON avec masquage des secrets
+internal/features/
+  auth/                  inscription, connexion, refresh, logout, récupération, suppression de compte
+  profiles/              profil, préférences, intérêts, position approximative, hydratation des profils publics
+  photos/                upload, remplacement, ordre, suppression, service des fichiers
+  discovery/             flux de découverte, ranker, swipes, création des matchs, likes reçus
+  chat/                  conversations (= matchs), messages, lu/non lu, effacement, annulation
+  notifications/         notifications in-app (créées par le serveur uniquement)
+  safety/                blocages et signalements
 ```
 
-Responsibilities:
-- `api/`: HTTP client functions and endpoint wrappers
-- `hooks/`: React Query-powered auth/session hooks
-- `components/`: reusable UI building blocks
-- `screens/`: route-level UI and screen orchestration
-- `store/`: access-token and refresh-token persistence
-- `theme/`: design tokens and shared styling primitives
-- `utils/`: shared helpers used across the app
+### Règles
 
-Screens should orchestrate the UI, while shared logic belongs in reusable modules such as API clients, helpers, components, and storage utilities. This keeps screens smaller and makes behavior easier to reuse across future clients.
+- `handler → service → repository` : le handler lie la requête et traduit les erreurs, le service porte
+  les règles métier et l'autorisation, le repository contient tout le SQL.
+- Les services renvoient des `apperr.Error` ; `httpx.Fail` les convertit en statut HTTP et
+  `{"error","code"}`. Toute autre erreur devient un `500` générique (journalisé, jamais exposé).
+- Les dépendances entre features passent par de petites interfaces (`discovery.Notifier`,
+  `realtime.Publisher`, `auth.AccountHooks`) ; `profiles.Service.PublicProfiles` est le seul point
+  d'hydratation des profils publics (3 requêtes quel que soit le nombre de profils : pas de N+1).
 
-Session behavior is centralized:
-- auth state lives in hooks rather than screens
-- React Query owns current-user fetching and session restoration
-- screens consume hooks and API modules instead of issuing direct network requests
+### Modèle de données
 
-## 6. Adding a New Feature
+| Table | Rôle |
+| --- | --- |
+| `users`, `sessions`, `password_reset_codes` | Comptes, sessions (refresh token haché), codes de récupération hachés. |
+| `profiles`, `preferences` | Profil public (coordonnées arrondies jamais exposées) et critères de recherche. |
+| `interests`, `user_interests` | Catalogue d'intérêts (migration `002`) et choix des membres. |
+| `photos` | 0–5 positions par membre, position 0 = photo principale. |
+| `swipes` | Like ou pass, clé primaire `(swiper_id, target_id)`. |
+| `matches`, `match_members`, `messages` | Match = conversation ; état lu/effacé par membre ; messages indexés `(match_id, created_at)`. |
+| `blocks`, `reports` | Blocages bidirectionnels ; signalements conservés pour la modération. |
+| `notifications` | Notifications in-app indexées `(user_id, created_at)` + index partiel non lues. |
 
-New backend features should follow the same feature-first pattern:
+### Matching
 
-```text
-internal/features/example/
-├─ handler.go
-├─ service.go
-├─ repository.go
-├─ model.go
-└─ routes.go
-```
+1. `POST /swipes` vérifie la compatibilité (préférences mutuelles, âges, visibilité, photo, blocages) ou
+   l'existence d'un like reçu.
+2. Transaction : verrou consultatif sur la paire → insertion/mise à jour du swipe → si like réciproque,
+   insertion du match (`ON CONFLICT DO NOTHING`) et des deux `match_members`.
+3. Après commit : notifications (`like` ou `match`) et événements temps réel `match.new`.
 
-Recommended process:
+### Découverte
 
-1. Add or update the database migration if the feature needs persistence.
-2. Create a new folder under `internal/features/<feature>`.
-3. Define models in `model.go`.
-4. Implement database access in `repository.go`.
-5. Implement business logic in `service.go`.
-6. Expose HTTP handlers in `handler.go`.
-7. Register routes in `routes.go`.
-8. Wire the feature from `cmd/api/main.go`.
+`Candidates` sélectionne au plus 200 profils compatibles non encore vus (avec pré-filtre géographique
+indexé), le `Ranker` les classe, puis les N premiers sont hydratés. Remplacer `DefaultRanker` suffit pour
+changer l'algorithme.
 
-When adding a feature, preserve the same architectural rules:
-- thin handlers
-- explicit services
-- SQL in repositories
-- reusable platform infrastructure
-- clear, predictable module boundaries
+## 3. Frontend (`apps/mobile`)
 
-This consistency is what makes `go-react-saas` scalable as more features are added.
+- **Navigation** : pile racine conditionnelle — non connecté (bienvenue, connexion, inscription,
+  récupération) → onboarding tant que `me.onboardingComplete` est faux → onglets (Découvrir, Likes, Matchs,
+  Moi) + écrans empilés (chat, profil, réglages, signalement…) et modale de match.
+- **Données** : TanStack Query pour tout l'état serveur (`lib/queryKeys.ts`), le client `api/client.ts`
+  rafraîchit le jeton de façon transparente (une seule rotation concurrente) et signale l'expiration.
+- **Temps réel** : `RealtimeProvider` maintient le WebSocket, applique les événements au cache (nouveau
+  message inséré, conversations invalidées…) et se resynchronise à chaque reconnexion ; les écrans
+  basculent sur un polling lent si la connexion tombe.
+- **UI** : composants du dossier `ui/` uniquement, thème clair/sombre via `useTheme()`, dialogues et feuilles
+  d'actions maison (fonctionnent aussi sur le web), libellés accessibles, steppers au lieu de sliders.
+- **Aucun accès réseau depuis les composants** : tout passe par `api/endpoints.ts`.
+
+## 4. Tests
+
+- Go : tests unitaires par paquet ; tests d'intégration HTTP dans `cmd/api/main_integration_test.go`
+  (base dédiée via `DATABASE_URL_TEST`, tronquée à chaque test).
+- Client : tests Node des modules purs de `src/lib`.
+- Bout en bout : `scripts/smoke-api.mjs` (HTTP) et `apps/mobile/e2e/run-e2e.mjs` (navigateur).
