@@ -1,1017 +1,846 @@
 package main
 
+// Integration tests run against a real PostgreSQL database. They are
+// destructive (tables are truncated) so they only run when DATABASE_URL_TEST
+// is set explicitly, never with DATABASE_URL.
+
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"log"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"example.com/api/internal/platform/config"
 	"example.com/api/internal/platform/db"
+	"example.com/api/internal/platform/mailer"
+	"example.com/api/internal/platform/realtime"
+	"example.com/api/internal/platform/storage"
+	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type testResponse struct {
+const testPassword = "Password123"
+
+type captureMailer struct {
+	mu       sync.Mutex
+	messages []mailer.Message
+}
+
+func (m *captureMailer) Send(_ context.Context, msg mailer.Message) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.messages = append(m.messages, msg)
+	return nil
+}
+
+func (m *captureMailer) last() mailer.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.messages) == 0 {
+		return mailer.Message{}
+	}
+	return m.messages[len(m.messages)-1]
+}
+
+type env struct {
+	t         *testing.T
+	router    *gin.Engine
+	pool      *pgxpool.Pool
+	mail      *captureMailer
+	uploadDir string
+}
+
+func setup(t *testing.T) *env {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	if !testing.Verbose() {
+		log.SetOutput(io.Discard)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	}
+	databaseURL := os.Getenv("DATABASE_URL_TEST")
+	if databaseURL == "" {
+		t.Skip("skip integration tests: set DATABASE_URL_TEST to a disposable database")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := db.RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `TRUNCATE users, reports RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+
+	uploadDir := t.TempDir()
+	store, err := storage.NewLocalDisk(uploadDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail := &captureMailer{}
+	a := &app{
+		cfg: config.Config{
+			Env:       config.EnvTest,
+			JWTSecret: "integration-secret-0123456789abcdef",
+		},
+		dbPool:     pool,
+		store:      store,
+		mailer:     mail,
+		hub:        realtime.NewHub(),
+		tickets:    realtime.NewTickets(30 * time.Second),
+		bcryptCost: 4,
+	}
+	r, err := setupRouter(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &env{t: t, router: r, pool: pool, mail: mail, uploadDir: uploadDir}
+}
+
+type resp struct {
 	Status int
 	Body   []byte
 }
 
-type userResponse struct {
-	ID             string    `json:"id"`
-	Email          string    `json:"email"`
-	OrganizationID string    `json:"organizationId"`
-	CreatedAt      time.Time `json:"createdAt"`
-}
-
-type meResponse struct {
-	ID             string    `json:"id"`
-	Email          string    `json:"email"`
-	OrganizationID string    `json:"organizationId"`
-	CreatedAt      time.Time `json:"createdAt"`
-}
-
-type authResponse struct {
-	Token        string     `json:"token"`
-	AccessToken  string     `json:"accessToken"`
-	RefreshToken string     `json:"refreshToken"`
-	User         meResponse `json:"user"`
-}
-
-type usersResponse struct {
-	Users []userResponse `json:"users"`
-}
-
-type chatMessagePreview struct {
-	Content   string    `json:"content"`
-	CreatedAt time.Time `json:"createdAt"`
-}
-
-type chatSummaryResponse struct {
-	User        userResponse        `json:"user"`
-	LastMessage *chatMessagePreview `json:"lastMessage,omitempty"`
-}
-
-type chatsResponse struct {
-	Chats []chatSummaryResponse `json:"chats"`
-}
-
-type chatMessageResponse struct {
-	ID              string    `json:"id"`
-	SenderUserID    string    `json:"senderUserId"`
-	RecipientUserID string    `json:"recipientUserId"`
-	Content         string    `json:"content"`
-	CreatedAt       time.Time `json:"createdAt"`
-}
-
-type chatMessagesResponse struct {
-	Messages []chatMessageResponse `json:"messages"`
-}
-
-type postResponse struct {
-	ID           string    `json:"id"`
-	AuthorUserID string    `json:"authorUserId"`
-	Title        string    `json:"title"`
-	Body         string    `json:"body"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
-}
-
-type postsResponse struct {
-	Posts []postResponse `json:"posts"`
-}
-
-type commentResponse struct {
-	ID           string    `json:"id"`
-	PostID       string    `json:"postId"`
-	AuthorUserID string    `json:"authorUserId"`
-	Content      string    `json:"content"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
-}
-
-type commentsResponse struct {
-	Comments []commentResponse `json:"comments"`
-}
-
-type notificationResponse struct {
-	ID        string     `json:"id"`
-	UserID    string     `json:"userId"`
-	Type      string     `json:"type"`
-	Title     string     `json:"title"`
-	Body      string     `json:"body"`
-	IsRead    bool       `json:"isRead"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ReadAt    *time.Time `json:"readAt"`
-}
-
-type notificationsResponse struct {
-	Notifications []notificationResponse `json:"notifications"`
-}
-
-type fileResponse struct {
-	ID          string    `json:"id"`
-	OwnerUserID string    `json:"ownerUserId"`
-	Filename    string    `json:"filename"`
-	MimeType    string    `json:"mimeType"`
-	SizeBytes   int64     `json:"sizeBytes"`
-	StorageKey  string    `json:"storageKey"`
-	CreatedAt   time.Time `json:"createdAt"`
-}
-
-type filesResponse struct {
-	Files []fileResponse `json:"files"`
-}
-
-func TestHealthEndpoint(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	resp := doRequest(t, router, http.MethodGet, "/health", nil, "")
-	if resp.Status != http.StatusOK {
-		t.Fatalf("expected 200, got %d body=%s", resp.Status, string(resp.Body))
-	}
-	if !strings.Contains(string(resp.Body), `"status":"ok"`) {
-		t.Fatalf("unexpected health body: %s", string(resp.Body))
-	}
-}
-
-func TestHealthPropagatesRequestID(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-	req.Header.Set("X-Request-ID", "req-integration-fixed-id")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("X-Request-ID"); got != "req-integration-fixed-id" {
-		t.Fatalf("expected response X-Request-ID to match input, got %q", got)
-	}
-}
-
-func TestHealthReturns503WhenDBUnavailable(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	pool.Close()
-
-	resp := doRequest(t, router, http.MethodGet, "/health", nil, "")
-	if resp.Status != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 when DB is unavailable, got %d body=%s", resp.Status, string(resp.Body))
-	}
-	if !strings.Contains(string(resp.Body), `"status":"unavailable"`) {
-		t.Fatalf("unexpected health body when db unavailable: %s", string(resp.Body))
-	}
-}
-
-func TestAuthAndUsersFlow(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	email1 := uniqueEmail("flow1")
-	email2 := uniqueEmail("flow2")
-	password := "Password123"
-	defer cleanupUsers(t, pool, []string{email1, email2})
-
-	register1 := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email1,
-		"password": password,
-	}, "")
-	if register1.Status != http.StatusCreated {
-		t.Fatalf("register1 expected 201, got %d body=%s", register1.Status, string(register1.Body))
-	}
-
-	register2 := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email2,
-		"password": password,
-	}, "")
-	if register2.Status != http.StatusCreated {
-		t.Fatalf("register2 expected 201, got %d body=%s", register2.Status, string(register2.Body))
-	}
-
-	var auth1 authResponse
-	var auth2 authResponse
-	if err := json.Unmarshal(register1.Body, &auth1); err != nil {
-		t.Fatalf("unmarshal register1: %v", err)
-	}
-	if err := json.Unmarshal(register2.Body, &auth2); err != nil {
-		t.Fatalf("unmarshal register2: %v", err)
-	}
-	if auth1.Token == "" || auth2.Token == "" {
-		t.Fatalf("expected non-empty JWT tokens")
-	}
-	if auth1.RefreshToken == "" || auth2.RefreshToken == "" {
-		t.Fatalf("expected non-empty refresh tokens")
-	}
-	if auth1.User.OrganizationID == "" || auth2.User.OrganizationID == "" {
-		t.Fatalf("expected organization ids on auth payloads")
-	}
-	if auth1.User.OrganizationID != auth2.User.OrganizationID {
-		t.Fatalf("expected both users in the default organization for current SaaS foundation")
-	}
-
-	meResp := doRequest(t, router, http.MethodGet, "/me", nil, auth1.Token)
-	if meResp.Status != http.StatusOK {
-		t.Fatalf("/me expected 200, got %d body=%s", meResp.Status, string(meResp.Body))
-	}
-	var meUser meResponse
-	if err := json.Unmarshal(meResp.Body, &meUser); err != nil {
-		t.Fatalf("unmarshal /me: %v", err)
-	}
-	if meUser.Email != email1 {
-		t.Fatalf("expected /me email %s, got %s", email1, meUser.Email)
-	}
-	if meUser.OrganizationID != auth1.User.OrganizationID {
-		t.Fatalf("expected /me organization id %s, got %s", auth1.User.OrganizationID, meUser.OrganizationID)
-	}
-
-	usersList := doRequest(t, router, http.MethodGet, "/users", nil, auth1.Token)
-	if usersList.Status != http.StatusOK {
-		t.Fatalf("/users expected 200, got %d body=%s", usersList.Status, string(usersList.Body))
-	}
-	var usersPayload usersResponse
-	if err := json.Unmarshal(usersList.Body, &usersPayload); err != nil {
-		t.Fatalf("unmarshal /users: %v", err)
-	}
-	if !containsUser(usersPayload.Users, auth1.User.ID) || !containsUser(usersPayload.Users, auth2.User.ID) {
-		t.Fatalf("expected user list to contain both registered users")
-	}
-
-	userByID := doRequest(t, router, http.MethodGet, "/users/"+auth2.User.ID, nil, auth1.Token)
-	if userByID.Status != http.StatusOK {
-		t.Fatalf("/users/:id expected 200, got %d body=%s", userByID.Status, string(userByID.Body))
-	}
-	var listedUser userResponse
-	if err := json.Unmarshal(userByID.Body, &listedUser); err != nil {
-		t.Fatalf("unmarshal /users/:id: %v", err)
-	}
-	if listedUser.Email != email2 {
-		t.Fatalf("expected /users/:id email %s, got %s", email2, listedUser.Email)
-	}
-	if listedUser.OrganizationID != auth1.User.OrganizationID {
-		t.Fatalf("expected /users/:id organization id %s, got %s", auth1.User.OrganizationID, listedUser.OrganizationID)
-	}
-
-	refresh := doRequest(t, router, http.MethodPost, "/auth/refresh", map[string]string{
-		"refreshToken": auth1.RefreshToken,
-	}, "")
-	if refresh.Status != http.StatusOK {
-		t.Fatalf("refresh expected 200, got %d body=%s", refresh.Status, string(refresh.Body))
-	}
-	var refreshed authResponse
-	if err := json.Unmarshal(refresh.Body, &refreshed); err != nil {
-		t.Fatalf("unmarshal refresh: %v", err)
-	}
-	if refreshed.Token == "" || refreshed.RefreshToken == "" {
-		t.Fatalf("expected non-empty refreshed tokens")
-	}
-	if refreshed.RefreshToken == auth1.RefreshToken {
-		t.Fatalf("expected rotated refresh token")
-	}
-
-	logout := doRequest(t, router, http.MethodPost, "/auth/logout", map[string]string{
-		"refreshToken": refreshed.RefreshToken,
-	}, "")
-	if logout.Status != http.StatusNoContent {
-		t.Fatalf("logout expected 204, got %d body=%s", logout.Status, string(logout.Body))
-	}
-
-	refreshAfterLogout := doRequest(t, router, http.MethodPost, "/auth/refresh", map[string]string{
-		"refreshToken": refreshed.RefreshToken,
-	}, "")
-	if refreshAfterLogout.Status != http.StatusUnauthorized {
-		t.Fatalf("refresh after logout expected 401, got %d body=%s", refreshAfterLogout.Status, string(refreshAfterLogout.Body))
-	}
-}
-
-func TestUnauthorizedEndpoints(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	for _, endpoint := range []string{
-		"/me",
-		"/users",
-		"/users/11111111-1111-1111-1111-111111111111",
-		"/chats",
-		"/chats/11111111-1111-1111-1111-111111111111/messages",
-		"/posts",
-		"/posts/11111111-1111-1111-1111-111111111111",
-		"/posts/11111111-1111-1111-1111-111111111111/comments",
-		"/notifications",
-		"/files",
-		"/files/11111111-1111-1111-1111-111111111111",
-	} {
-		resp := doRequest(t, router, http.MethodGet, endpoint, nil, "")
-		if resp.Status != http.StatusUnauthorized {
-			t.Fatalf("%s expected 401 without token, got %d body=%s", endpoint, resp.Status, string(resp.Body))
-		}
-	}
-}
-
-func TestChatFlow(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	email1 := uniqueEmail("chat1")
-	email2 := uniqueEmail("chat2")
-	email3 := uniqueEmail("chat3")
-	password := "Password123"
-	defer cleanupUsers(t, pool, []string{email1, email2, email3})
-
-	register1 := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email1,
-		"password": password,
-	}, "")
-	register2 := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email2,
-		"password": password,
-	}, "")
-	register3 := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email3,
-		"password": password,
-	}, "")
-
-	if register1.Status != http.StatusCreated || register2.Status != http.StatusCreated || register3.Status != http.StatusCreated {
-		t.Fatalf("registers expected 201, got [%d, %d, %d]", register1.Status, register2.Status, register3.Status)
-	}
-
-	var auth1 authResponse
-	var auth2 authResponse
-	var auth3 authResponse
-	if err := json.Unmarshal(register1.Body, &auth1); err != nil {
-		t.Fatalf("unmarshal register1: %v", err)
-	}
-	if err := json.Unmarshal(register2.Body, &auth2); err != nil {
-		t.Fatalf("unmarshal register2: %v", err)
-	}
-	if err := json.Unmarshal(register3.Body, &auth3); err != nil {
-		t.Fatalf("unmarshal register3: %v", err)
-	}
-
-	send := doRequest(t, router, http.MethodPost, "/chats/"+auth2.User.ID+"/messages", map[string]string{
-		"content": "hello there",
-	}, auth1.Token)
-	if send.Status != http.StatusCreated {
-		t.Fatalf("send message expected 201, got %d body=%s", send.Status, string(send.Body))
-	}
-	var sent chatMessageResponse
-	if err := json.Unmarshal(send.Body, &sent); err != nil {
-		t.Fatalf("unmarshal sent message: %v", err)
-	}
-	if sent.Content != "hello there" {
-		t.Fatalf("unexpected message content: %s", sent.Content)
-	}
-
-	sendThird := doRequest(t, router, http.MethodPost, "/chats/"+auth3.User.ID+"/messages", map[string]string{
-		"content": "hello third user",
-	}, auth1.Token)
-	if sendThird.Status != http.StatusCreated {
-		t.Fatalf("send third user message expected 201, got %d body=%s", sendThird.Status, string(sendThird.Body))
-	}
-
-	getMessages := doRequest(t, router, http.MethodGet, "/chats/"+auth2.User.ID+"/messages", nil, auth1.Token)
-	if getMessages.Status != http.StatusOK {
-		t.Fatalf("get messages expected 200, got %d body=%s", getMessages.Status, string(getMessages.Body))
-	}
-	var messagesPayload chatMessagesResponse
-	if err := json.Unmarshal(getMessages.Body, &messagesPayload); err != nil {
-		t.Fatalf("unmarshal get messages: %v", err)
-	}
-	if len(messagesPayload.Messages) == 0 {
-		t.Fatalf("expected at least one chat message")
-	}
-
-	getChats := doRequest(t, router, http.MethodGet, "/chats", nil, auth1.Token)
-	if getChats.Status != http.StatusOK {
-		t.Fatalf("get chats expected 200, got %d body=%s", getChats.Status, string(getChats.Body))
-	}
-	var chatsPayload chatsResponse
-	if err := json.Unmarshal(getChats.Body, &chatsPayload); err != nil {
-		t.Fatalf("unmarshal get chats: %v", err)
-	}
-	if !containsChat(chatsPayload.Chats, auth2.User.ID) || !containsChat(chatsPayload.Chats, auth3.User.ID) {
-		t.Fatalf("expected chats list to include both conversation users")
-	}
-
-	sendMissingUser := doRequest(t, router, http.MethodPost, "/chats/00000000-0000-0000-0000-000000000000/messages", map[string]string{
-		"content": "should fail",
-	}, auth1.Token)
-	if sendMissingUser.Status != http.StatusNotFound {
-		t.Fatalf("send to missing user expected 404, got %d body=%s", sendMissingUser.Status, string(sendMissingUser.Body))
-	}
-}
-
-func TestUsersSupportsLimitAndOffsetQuery(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	password := "Password123"
-	emails := []string{
-		uniqueEmail("users_limit_a"),
-		uniqueEmail("users_limit_b"),
-		uniqueEmail("users_limit_c"),
-		uniqueEmail("users_limit_d"),
-	}
-	defer cleanupUsers(t, pool, emails)
-
-	for _, email := range emails {
-		resp := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{"email": email, "password": password}, "")
-		if resp.Status != http.StatusCreated {
-			t.Fatalf("register expected 201, got %d body=%s", resp.Status, string(resp.Body))
-		}
-	}
-
-	login := doRequest(t, router, http.MethodPost, "/auth/login", map[string]string{"email": emails[0], "password": password}, "")
-	if login.Status != http.StatusOK {
-		t.Fatalf("login expected 200, got %d body=%s", login.Status, string(login.Body))
-	}
-	var auth authResponse
-	if err := json.Unmarshal(login.Body, &auth); err != nil {
-		t.Fatalf("unmarshal login: %v", err)
-	}
-
-	firstPage := doRequest(t, router, http.MethodGet, "/users?limit=1", nil, auth.Token)
-	if firstPage.Status != http.StatusOK {
-		t.Fatalf("first page /users expected 200, got %d body=%s", firstPage.Status, string(firstPage.Body))
-	}
-	var firstPayload usersResponse
-	if err := json.Unmarshal(firstPage.Body, &firstPayload); err != nil {
-		t.Fatalf("unmarshal first page /users: %v", err)
-	}
-	if len(firstPayload.Users) != 1 {
-		t.Fatalf("expected first page to return exactly 1 user, got %d", len(firstPayload.Users))
-	}
-
-	secondPage := doRequest(t, router, http.MethodGet, "/users?limit=1&offset=1", nil, auth.Token)
-	if secondPage.Status != http.StatusOK {
-		t.Fatalf("second page /users expected 200, got %d body=%s", secondPage.Status, string(secondPage.Body))
-	}
-	var secondPayload usersResponse
-	if err := json.Unmarshal(secondPage.Body, &secondPayload); err != nil {
-		t.Fatalf("unmarshal second page /users: %v", err)
-	}
-	if len(secondPayload.Users) != 1 {
-		t.Fatalf("expected second page to return exactly 1 user, got %d", len(secondPayload.Users))
-	}
-	if firstPayload.Users[0].ID == secondPayload.Users[0].ID {
-		t.Fatalf("expected offset=1 to return a different user than first page")
-	}
-}
-
-func TestChatsSupportsLimitAndOffsetQuery(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	password := "Password123"
-	emails := []string{
-		uniqueEmail("chats_limit_a"),
-		uniqueEmail("chats_limit_b"),
-		uniqueEmail("chats_limit_c"),
-	}
-	defer cleanupUsers(t, pool, emails)
-
-	regA := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{"email": emails[0], "password": password}, "")
-	regB := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{"email": emails[1], "password": password}, "")
-	regC := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{"email": emails[2], "password": password}, "")
-	if regA.Status != http.StatusCreated || regB.Status != http.StatusCreated || regC.Status != http.StatusCreated {
-		t.Fatalf("registers expected 201, got [%d, %d, %d]", regA.Status, regB.Status, regC.Status)
-	}
-
-	var authA authResponse
-	var authB authResponse
-	var authC authResponse
-	if err := json.Unmarshal(regA.Body, &authA); err != nil {
-		t.Fatalf("unmarshal authA: %v", err)
-	}
-	if err := json.Unmarshal(regB.Body, &authB); err != nil {
-		t.Fatalf("unmarshal authB: %v", err)
-	}
-	if err := json.Unmarshal(regC.Body, &authC); err != nil {
-		t.Fatalf("unmarshal authC: %v", err)
-	}
-
-	sendB := doRequest(t, router, http.MethodPost, "/chats/"+authB.User.ID+"/messages", map[string]string{"content": "hello b"}, authA.Token)
-	sendC := doRequest(t, router, http.MethodPost, "/chats/"+authC.User.ID+"/messages", map[string]string{"content": "hello c"}, authA.Token)
-	if sendB.Status != http.StatusCreated || sendC.Status != http.StatusCreated {
-		t.Fatalf("send messages expected 201, got [%d, %d]", sendB.Status, sendC.Status)
-	}
-
-	firstPage := doRequest(t, router, http.MethodGet, "/chats?limit=1", nil, authA.Token)
-	if firstPage.Status != http.StatusOK {
-		t.Fatalf("first page /chats expected 200, got %d body=%s", firstPage.Status, string(firstPage.Body))
-	}
-	var firstPayload chatsResponse
-	if err := json.Unmarshal(firstPage.Body, &firstPayload); err != nil {
-		t.Fatalf("unmarshal first page /chats: %v", err)
-	}
-	if len(firstPayload.Chats) != 1 {
-		t.Fatalf("expected first page to return exactly 1 chat, got %d", len(firstPayload.Chats))
-	}
-
-	secondPage := doRequest(t, router, http.MethodGet, "/chats?limit=1&offset=1", nil, authA.Token)
-	if secondPage.Status != http.StatusOK {
-		t.Fatalf("second page /chats expected 200, got %d body=%s", secondPage.Status, string(secondPage.Body))
-	}
-	var secondPayload chatsResponse
-	if err := json.Unmarshal(secondPage.Body, &secondPayload); err != nil {
-		t.Fatalf("unmarshal second page /chats: %v", err)
-	}
-	if len(secondPayload.Chats) != 1 {
-		t.Fatalf("expected second page to return exactly 1 chat, got %d", len(secondPayload.Chats))
-	}
-	if firstPayload.Chats[0].User.ID == secondPayload.Chats[0].User.ID {
-		t.Fatalf("expected offset=1 to return a different chat than first page")
-	}
-}
-
-func TestChatMessagesSupportsLimitQuery(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	email1 := uniqueEmail("chat_limit_1")
-	email2 := uniqueEmail("chat_limit_2")
-	password := "Password123"
-	defer cleanupUsers(t, pool, []string{email1, email2})
-
-	register1 := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email1,
-		"password": password,
-	}, "")
-	register2 := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email2,
-		"password": password,
-	}, "")
-	if register1.Status != http.StatusCreated || register2.Status != http.StatusCreated {
-		t.Fatalf("registers expected 201, got [%d, %d]", register1.Status, register2.Status)
-	}
-
-	var auth1 authResponse
-	var auth2 authResponse
-	if err := json.Unmarshal(register1.Body, &auth1); err != nil {
-		t.Fatalf("unmarshal register1: %v", err)
-	}
-	if err := json.Unmarshal(register2.Body, &auth2); err != nil {
-		t.Fatalf("unmarshal register2: %v", err)
-	}
-
-	send1 := doRequest(t, router, http.MethodPost, "/chats/"+auth2.User.ID+"/messages", map[string]string{"content": "m1"}, auth1.Token)
-	send2 := doRequest(t, router, http.MethodPost, "/chats/"+auth2.User.ID+"/messages", map[string]string{"content": "m2"}, auth1.Token)
-	if send1.Status != http.StatusCreated || send2.Status != http.StatusCreated {
-		t.Fatalf("send messages expected 201, got [%d, %d]", send1.Status, send2.Status)
-	}
-
-	getMessages := doRequest(t, router, http.MethodGet, "/chats/"+auth2.User.ID+"/messages?limit=1", nil, auth1.Token)
-	if getMessages.Status != http.StatusOK {
-		t.Fatalf("get messages with limit expected 200, got %d body=%s", getMessages.Status, string(getMessages.Body))
-	}
-	var payload chatMessagesResponse
-	if err := json.Unmarshal(getMessages.Body, &payload); err != nil {
-		t.Fatalf("unmarshal messages payload: %v", err)
-	}
-	if len(payload.Messages) != 1 {
-		t.Fatalf("expected exactly 1 message with limit=1, got %d", len(payload.Messages))
-	}
-}
-
-func TestPostsCommentsNotificationsAndFilesFlow(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	email := uniqueEmail("content_flow")
-	password := "Password123"
-	defer cleanupUsers(t, pool, []string{email})
-
-	register := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    email,
-		"password": password,
-	}, "")
-	if register.Status != http.StatusCreated {
-		t.Fatalf("register expected 201, got %d body=%s", register.Status, string(register.Body))
-	}
-
-	var auth authResponse
-	if err := json.Unmarshal(register.Body, &auth); err != nil {
-		t.Fatalf("unmarshal register: %v", err)
-	}
-
-	createPost := doRequest(t, router, http.MethodPost, "/posts", map[string]string{
-		"title": "First boilerplate post",
-		"body":  "This is a generic post body.",
-	}, auth.Token)
-	if createPost.Status != http.StatusCreated {
-		t.Fatalf("create post expected 201, got %d body=%s", createPost.Status, string(createPost.Body))
-	}
-
-	var createdPost postResponse
-	if err := json.Unmarshal(createPost.Body, &createdPost); err != nil {
-		t.Fatalf("unmarshal create post: %v", err)
-	}
-	if createdPost.ID == "" || createdPost.AuthorUserID != auth.User.ID {
-		t.Fatalf("unexpected created post payload: %+v", createdPost)
-	}
-
-	listPosts := doRequest(t, router, http.MethodGet, "/posts", nil, auth.Token)
-	if listPosts.Status != http.StatusOK {
-		t.Fatalf("list posts expected 200, got %d body=%s", listPosts.Status, string(listPosts.Body))
-	}
-	var postsPayload postsResponse
-	if err := json.Unmarshal(listPosts.Body, &postsPayload); err != nil {
-		t.Fatalf("unmarshal list posts: %v", err)
-	}
-	if !containsPost(postsPayload.Posts, createdPost.ID) {
-		t.Fatalf("expected posts list to contain created post")
-	}
-
-	getPost := doRequest(t, router, http.MethodGet, "/posts/"+createdPost.ID, nil, auth.Token)
-	if getPost.Status != http.StatusOK {
-		t.Fatalf("get post expected 200, got %d body=%s", getPost.Status, string(getPost.Body))
-	}
-	var fetchedPost postResponse
-	if err := json.Unmarshal(getPost.Body, &fetchedPost); err != nil {
-		t.Fatalf("unmarshal get post: %v", err)
-	}
-	if fetchedPost.ID != createdPost.ID {
-		t.Fatalf("expected fetched post id %s, got %s", createdPost.ID, fetchedPost.ID)
-	}
-
-	createComment := doRequest(t, router, http.MethodPost, "/posts/"+createdPost.ID+"/comments", map[string]string{
-		"content": "First comment on the post",
-	}, auth.Token)
-	if createComment.Status != http.StatusCreated {
-		t.Fatalf("create comment expected 201, got %d body=%s", createComment.Status, string(createComment.Body))
-	}
-
-	var createdComment commentResponse
-	if err := json.Unmarshal(createComment.Body, &createdComment); err != nil {
-		t.Fatalf("unmarshal create comment: %v", err)
-	}
-	if createdComment.PostID != createdPost.ID {
-		t.Fatalf("expected comment post id %s, got %s", createdPost.ID, createdComment.PostID)
-	}
-
-	listComments := doRequest(t, router, http.MethodGet, "/posts/"+createdPost.ID+"/comments", nil, auth.Token)
-	if listComments.Status != http.StatusOK {
-		t.Fatalf("list comments expected 200, got %d body=%s", listComments.Status, string(listComments.Body))
-	}
-	var commentsPayload commentsResponse
-	if err := json.Unmarshal(listComments.Body, &commentsPayload); err != nil {
-		t.Fatalf("unmarshal list comments: %v", err)
-	}
-	if !containsComment(commentsPayload.Comments, createdComment.ID) {
-		t.Fatalf("expected comments list to contain created comment")
-	}
-
-	createNotification := doRequest(t, router, http.MethodPost, "/notifications", map[string]string{
-		"type":  "system",
-		"title": "Welcome",
-		"body":  "Your workspace is ready.",
-	}, auth.Token)
-	if createNotification.Status != http.StatusCreated {
-		t.Fatalf("create notification expected 201, got %d body=%s", createNotification.Status, string(createNotification.Body))
-	}
-
-	var createdNotification notificationResponse
-	if err := json.Unmarshal(createNotification.Body, &createdNotification); err != nil {
-		t.Fatalf("unmarshal create notification: %v", err)
-	}
-	if createdNotification.UserID != auth.User.ID || createdNotification.IsRead {
-		t.Fatalf("unexpected notification payload: %+v", createdNotification)
-	}
-
-	listNotifications := doRequest(t, router, http.MethodGet, "/notifications", nil, auth.Token)
-	if listNotifications.Status != http.StatusOK {
-		t.Fatalf("list notifications expected 200, got %d body=%s", listNotifications.Status, string(listNotifications.Body))
-	}
-	var notificationsPayload notificationsResponse
-	if err := json.Unmarshal(listNotifications.Body, &notificationsPayload); err != nil {
-		t.Fatalf("unmarshal list notifications: %v", err)
-	}
-	if !containsNotification(notificationsPayload.Notifications, createdNotification.ID) {
-		t.Fatalf("expected notifications list to contain created notification")
-	}
-
-	markRead := doRequest(t, router, http.MethodPost, "/notifications/"+createdNotification.ID+"/read", nil, auth.Token)
-	if markRead.Status != http.StatusOK {
-		t.Fatalf("mark notification read expected 200, got %d body=%s", markRead.Status, string(markRead.Body))
-	}
-	var readNotification notificationResponse
-	if err := json.Unmarshal(markRead.Body, &readNotification); err != nil {
-		t.Fatalf("unmarshal mark read: %v", err)
-	}
-	if !readNotification.IsRead || readNotification.ReadAt == nil {
-		t.Fatalf("expected notification to be marked as read, got %+v", readNotification)
-	}
-
-	createFile := doRequest(t, router, http.MethodPost, "/files", map[string]any{
-		"filename":   "document.txt",
-		"mimeType":   "text/plain",
-		"sizeBytes":  128,
-		"storageKey": "uploads/document.txt",
-	}, auth.Token)
-	if createFile.Status != http.StatusCreated {
-		t.Fatalf("create file expected 201, got %d body=%s", createFile.Status, string(createFile.Body))
-	}
-
-	var createdFile fileResponse
-	if err := json.Unmarshal(createFile.Body, &createdFile); err != nil {
-		t.Fatalf("unmarshal create file: %v", err)
-	}
-	if createdFile.OwnerUserID != auth.User.ID || createdFile.ID == "" {
-		t.Fatalf("unexpected file payload: %+v", createdFile)
-	}
-
-	listFiles := doRequest(t, router, http.MethodGet, "/files", nil, auth.Token)
-	if listFiles.Status != http.StatusOK {
-		t.Fatalf("list files expected 200, got %d body=%s", listFiles.Status, string(listFiles.Body))
-	}
-	var filesPayload filesResponse
-	if err := json.Unmarshal(listFiles.Body, &filesPayload); err != nil {
-		t.Fatalf("unmarshal list files: %v", err)
-	}
-	if !containsFile(filesPayload.Files, createdFile.ID) {
-		t.Fatalf("expected files list to contain created file")
-	}
-
-	getFile := doRequest(t, router, http.MethodGet, "/files/"+createdFile.ID, nil, auth.Token)
-	if getFile.Status != http.StatusOK {
-		t.Fatalf("get file expected 200, got %d body=%s", getFile.Status, string(getFile.Body))
-	}
-	var fetchedFile fileResponse
-	if err := json.Unmarshal(getFile.Body, &fetchedFile); err != nil {
-		t.Fatalf("unmarshal get file: %v", err)
-	}
-	if fetchedFile.ID != createdFile.ID || fetchedFile.StorageKey != createdFile.StorageKey {
-		t.Fatalf("unexpected fetched file payload: %+v", fetchedFile)
-	}
-}
-
-func TestTenantIsolationAcrossUsersPostsAndChats(t *testing.T) {
-	router, pool := setupTestRouter(t)
-	defer pool.Close()
-
-	defaultEmail := uniqueEmail("tenant_default")
-	otherEmail := uniqueEmail("tenant_other")
-	password := "Password123"
-
-	otherOrgID := createOrganization(t, pool, "tenant-isolation", "Tenant Isolation Workspace")
-	defer cleanupOrganizations(t, pool, []string{otherOrgID})
-	defer cleanupUsers(t, pool, []string{defaultEmail, otherEmail})
-
-	registerDefault := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    defaultEmail,
-		"password": password,
-	}, "")
-	registerOther := doRequest(t, router, http.MethodPost, "/auth/register", map[string]string{
-		"email":    otherEmail,
-		"password": password,
-	}, "")
-	if registerDefault.Status != http.StatusCreated || registerOther.Status != http.StatusCreated {
-		t.Fatalf("registers expected 201, got [%d, %d]", registerDefault.Status, registerOther.Status)
-	}
-
-	var defaultAuth authResponse
-	var otherAuth authResponse
-	if err := json.Unmarshal(registerDefault.Body, &defaultAuth); err != nil {
-		t.Fatalf("unmarshal default auth: %v", err)
-	}
-	if err := json.Unmarshal(registerOther.Body, &otherAuth); err != nil {
-		t.Fatalf("unmarshal other auth: %v", err)
-	}
-
-	moveUserToOrganization(t, pool, otherAuth.User.ID, otherOrgID)
-
-	loginOther := doRequest(t, router, http.MethodPost, "/auth/login", map[string]string{
-		"email":    otherEmail,
-		"password": password,
-	}, "")
-	if loginOther.Status != http.StatusOK {
-		t.Fatalf("other org login expected 200, got %d body=%s", loginOther.Status, string(loginOther.Body))
-	}
-	if err := json.Unmarshal(loginOther.Body, &otherAuth); err != nil {
-		t.Fatalf("unmarshal other login auth: %v", err)
-	}
-	if otherAuth.User.OrganizationID != otherOrgID {
-		t.Fatalf("expected moved user organization %s, got %s", otherOrgID, otherAuth.User.OrganizationID)
-	}
-
-	createForeignPost := doRequest(t, router, http.MethodPost, "/posts", map[string]string{
-		"title": "Other org post",
-		"body":  "This should stay inside its tenant.",
-	}, otherAuth.Token)
-	if createForeignPost.Status != http.StatusCreated {
-		t.Fatalf("other org create post expected 201, got %d body=%s", createForeignPost.Status, string(createForeignPost.Body))
-	}
-	var foreignPost postResponse
-	if err := json.Unmarshal(createForeignPost.Body, &foreignPost); err != nil {
-		t.Fatalf("unmarshal foreign post: %v", err)
-	}
-
-	usersList := doRequest(t, router, http.MethodGet, "/users", nil, defaultAuth.Token)
-	if usersList.Status != http.StatusOK {
-		t.Fatalf("/users expected 200, got %d body=%s", usersList.Status, string(usersList.Body))
-	}
-	var usersPayload usersResponse
-	if err := json.Unmarshal(usersList.Body, &usersPayload); err != nil {
-		t.Fatalf("unmarshal /users payload: %v", err)
-	}
-	if containsUser(usersPayload.Users, otherAuth.User.ID) {
-		t.Fatalf("expected cross-tenant user to be hidden from /users")
-	}
-
-	userByID := doRequest(t, router, http.MethodGet, "/users/"+otherAuth.User.ID, nil, defaultAuth.Token)
-	if userByID.Status != http.StatusNotFound {
-		t.Fatalf("cross-tenant /users/:id expected 404, got %d body=%s", userByID.Status, string(userByID.Body))
-	}
-
-	listPosts := doRequest(t, router, http.MethodGet, "/posts", nil, defaultAuth.Token)
-	if listPosts.Status != http.StatusOK {
-		t.Fatalf("/posts expected 200, got %d body=%s", listPosts.Status, string(listPosts.Body))
-	}
-	var postsPayload postsResponse
-	if err := json.Unmarshal(listPosts.Body, &postsPayload); err != nil {
-		t.Fatalf("unmarshal /posts payload: %v", err)
-	}
-	if containsPost(postsPayload.Posts, foreignPost.ID) {
-		t.Fatalf("expected cross-tenant post to be hidden from /posts")
-	}
-
-	getForeignPost := doRequest(t, router, http.MethodGet, "/posts/"+foreignPost.ID, nil, defaultAuth.Token)
-	if getForeignPost.Status != http.StatusNotFound {
-		t.Fatalf("cross-tenant /posts/:id expected 404, got %d body=%s", getForeignPost.Status, string(getForeignPost.Body))
-	}
-
-	listForeignComments := doRequest(t, router, http.MethodGet, "/posts/"+foreignPost.ID+"/comments", nil, defaultAuth.Token)
-	if listForeignComments.Status != http.StatusNotFound {
-		t.Fatalf("cross-tenant /posts/:id/comments expected 404, got %d body=%s", listForeignComments.Status, string(listForeignComments.Body))
-	}
-
-	sendCrossTenantMessage := doRequest(t, router, http.MethodPost, "/chats/"+otherAuth.User.ID+"/messages", map[string]string{
-		"content": "should not cross tenants",
-	}, defaultAuth.Token)
-	if sendCrossTenantMessage.Status != http.StatusNotFound {
-		t.Fatalf("cross-tenant chat send expected 404, got %d body=%s", sendCrossTenantMessage.Status, string(sendCrossTenantMessage.Body))
-	}
-}
-
-func setupTestRouter(t *testing.T) (*gin.Engine, *pgxpool.Pool) {
+func (r resp) decode(t *testing.T, v any) {
 	t.Helper()
-
-	databaseURL := os.Getenv("DATABASE_URL_TEST")
-	if databaseURL == "" {
-		databaseURL = os.Getenv("DATABASE_URL")
+	if err := json.Unmarshal(r.Body, v); err != nil {
+		t.Fatalf("decode %s: %v", string(r.Body), err)
 	}
-	if databaseURL == "" {
-		t.Skip("skip integration tests: DATABASE_URL_TEST or DATABASE_URL must be set")
-	}
-
-	pool, err := db.Connect(context.Background(), databaseURL)
-	if err != nil {
-		t.Skipf("skip integration tests: postgres unavailable (%v)", err)
-	}
-
-	if err := db.RunMigrations(context.Background(), pool); err != nil {
-		pool.Close()
-		t.Fatalf("run migrations: %v", err)
-	}
-
-	a := &app{
-		dbPool:    pool,
-		jwtSecret: []byte("integration-test-secret"),
-	}
-
-	return setupRouter(a), pool
 }
 
-func doRequest(t *testing.T, handler http.Handler, method, path string, payload any, token string) testResponse {
-	t.Helper()
-
-	var bodyBytes []byte
-	var err error
+func (e *env) do(method, path string, payload any, token string) resp {
+	e.t.Helper()
+	var body io.Reader
 	if payload != nil {
-		bodyBytes, err = json.Marshal(payload)
+		b, err := json.Marshal(payload)
 		if err != nil {
-			t.Fatalf("marshal payload: %v", err)
+			e.t.Fatal(err)
 		}
+		body = bytes.NewReader(b)
 	}
-
-	req := httptest.NewRequest(method, path, bytes.NewReader(bodyBytes))
+	req := httptest.NewRequest(method, path, body)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	return testResponse{Status: rec.Code, Body: rec.Body.Bytes()}
+	e.router.ServeHTTP(rec, req)
+	return resp{Status: rec.Code, Body: rec.Body.Bytes()}
 }
 
-func uniqueEmail(prefix string) string {
-	return prefix + "_" + time.Now().UTC().Format("20060102150405.000000000") + "@boilerplate.test"
+func (e *env) expect(r resp, status int, context string) {
+	e.t.Helper()
+	if r.Status != status {
+		e.t.Fatalf("%s: expected %d, got %d body=%s", context, status, r.Status, string(r.Body))
+	}
 }
 
-func cleanupUsers(t *testing.T, pool *pgxpool.Pool, emails []string) {
+func pngImage(t *testing.T, w, h int) []byte {
 	t.Helper()
-	_, err := pool.Exec(context.Background(), `DELETE FROM users WHERE email = ANY($1)`, emails)
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{uint8(x), uint8(y), 180, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func (e *env) upload(method, path, token string, data []byte) resp {
+	e.t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("photo", "photo.png")
 	if err != nil {
-		t.Fatalf("cleanup users: %v", err)
+		e.t.Fatal(err)
+	}
+	fw.Write(data)
+	mw.Close()
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	e.router.ServeHTTP(rec, req)
+	return resp{Status: rec.Code, Body: rec.Body.Bytes()}
+}
+
+type session struct {
+	AccessToken  string `json:"accessToken"`
+	RefreshToken string `json:"refreshToken"`
+	User         struct {
+		ID                 string `json:"id"`
+		Email              string `json:"email"`
+		OnboardingComplete bool   `json:"onboardingComplete"`
+	} `json:"user"`
+}
+
+func (e *env) register(email string) session {
+	e.t.Helper()
+	r := e.do(http.MethodPost, "/auth/register", map[string]string{"email": email, "password": testPassword}, "")
+	e.expect(r, http.StatusCreated, "register "+email)
+	var s session
+	r.decode(e.t, &s)
+	return s
+}
+
+type member struct {
+	session
+	name string
+}
+
+func profilePayload(name, gender string, interestedIn []string, birthdate string) map[string]any {
+	return map[string]any{
+		"firstName":   name,
+		"birthdate":   birthdate,
+		"gender":      gender,
+		"bio":         "Bonjour, je suis " + name,
+		"city":        "Lyon",
+		"interestIds": []int{1, 2, 3},
+		"preferences": map[string]any{"interestedIn": interestedIn, "ageMin": 18, "ageMax": 60, "maxDistanceKm": 50},
 	}
 }
 
-func createOrganization(t *testing.T, pool *pgxpool.Pool, slug, name string) string {
-	t.Helper()
-	var organizationID string
-	err := pool.QueryRow(context.Background(), `
-		INSERT INTO organizations (slug, name)
-		VALUES ($1, $2)
-		RETURNING id
-	`, slug, name).Scan(&organizationID)
+// onboard registers a member, creates the profile, sets a location and
+// uploads one photo.
+func (e *env) onboard(name, gender string, interestedIn []string) member {
+	e.t.Helper()
+	s := e.register(strings.ToLower(name) + "@test.local")
+	r := e.do(http.MethodPut, "/profile", profilePayload(name, gender, interestedIn, "1995-05-20"), s.AccessToken)
+	e.expect(r, http.StatusOK, "profile "+name)
+	r = e.do(http.MethodPut, "/profile/location", map[string]any{"latitude": 45.764043, "longitude": 4.835659}, s.AccessToken)
+	e.expect(r, http.StatusNoContent, "location "+name)
+	r = e.upload(http.MethodPost, "/photos", s.AccessToken, pngImage(e.t, 320, 320))
+	e.expect(r, http.StatusCreated, "photo "+name)
+	return member{session: s, name: name}
+}
+
+type publicProfile struct {
+	UserID     string `json:"userId"`
+	FirstName  string `json:"firstName"`
+	Age        int    `json:"age"`
+	DistanceKm *int   `json:"distanceKm"`
+	Photos     []struct {
+		ID       string `json:"id"`
+		URL      string `json:"url"`
+		ThumbURL string `json:"thumbUrl"`
+	} `json:"photos"`
+	LikedYou bool `json:"likedYou"`
+}
+
+func (e *env) discover(token string) []publicProfile {
+	e.t.Helper()
+	r := e.do(http.MethodGet, "/discover", nil, token)
+	e.expect(r, http.StatusOK, "discover")
+	var body struct {
+		Profiles []publicProfile `json:"profiles"`
+	}
+	r.decode(e.t, &body)
+	return body.Profiles
+}
+
+func ids(list []publicProfile) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range list {
+		out[p.UserID] = true
+	}
+	return out
+}
+
+type swipeResult struct {
+	Matched bool `json:"matched"`
+	Match   *struct {
+		ID string `json:"id"`
+	} `json:"match"`
+}
+
+func (e *env) swipe(token, target, action string) (resp, swipeResult) {
+	e.t.Helper()
+	r := e.do(http.MethodPost, "/swipes", map[string]string{"targetUserId": target, "action": action}, token)
+	var out swipeResult
+	if r.Status == http.StatusOK {
+		r.decode(e.t, &out)
+	}
+	return r, out
+}
+
+func (e *env) count(query string, args ...any) int {
+	e.t.Helper()
+	var n int
+	if err := e.pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+		e.t.Fatalf("count: %v", err)
+	}
+	return n
+}
+
+func TestHealth(t *testing.T) {
+	e := setup(t)
+	e.expect(e.do(http.MethodGet, "/health", nil, ""), http.StatusOK, "health")
+}
+
+func TestProtectedEndpointsRequireAuth(t *testing.T) {
+	e := setup(t)
+	for _, p := range []struct{ method, path string }{
+		{"GET", "/me"}, {"GET", "/profile"}, {"GET", "/discover"}, {"POST", "/swipes"}, {"GET", "/likes"},
+		{"GET", "/conversations"}, {"GET", "/notifications"}, {"POST", "/blocks"}, {"POST", "/reports"},
+		{"POST", "/photos"}, {"DELETE", "/me"}, {"POST", "/realtime/ticket"},
+	} {
+		e.expect(e.do(p.method, p.path, nil, ""), http.StatusUnauthorized, p.method+" "+p.path)
+		e.expect(e.do(p.method, p.path, nil, "not-a-jwt"), http.StatusUnauthorized, p.method+" "+p.path+" bad token")
+	}
+}
+
+func TestAuthLifecycle(t *testing.T) {
+	e := setup(t)
+
+	weak := e.do(http.MethodPost, "/auth/register", map[string]string{"email": "weak@test.local", "password": "password"}, "")
+	e.expect(weak, http.StatusBadRequest, "weak password")
+
+	s := e.register("  Alice@Test.LOCAL ")
+	if s.User.Email != "alice@test.local" || s.User.OnboardingComplete {
+		t.Fatalf("unexpected user %+v", s.User)
+	}
+	e.expect(e.do(http.MethodPost, "/auth/register", map[string]string{"email": "alice@test.local", "password": testPassword}, ""), http.StatusConflict, "duplicate")
+	e.expect(e.do(http.MethodPost, "/auth/login", map[string]string{"email": "alice@test.local", "password": "Wrong12345"}, ""), http.StatusUnauthorized, "wrong password")
+	e.expect(e.do(http.MethodPost, "/auth/login", map[string]string{"email": "nobody@test.local", "password": testPassword}, ""), http.StatusUnauthorized, "unknown email")
+
+	login := e.do(http.MethodPost, "/auth/login", map[string]string{"email": "ALICE@test.local", "password": testPassword}, "")
+	e.expect(login, http.StatusOK, "login")
+	var ls session
+	login.decode(t, &ls)
+	e.expect(e.do(http.MethodGet, "/me", nil, ls.AccessToken), http.StatusOK, "me")
+
+	// Refresh rotates the token: the old refresh token is single use.
+	refreshed := e.do(http.MethodPost, "/auth/refresh", map[string]string{"refreshToken": ls.RefreshToken}, "")
+	e.expect(refreshed, http.StatusOK, "refresh")
+	var rs session
+	refreshed.decode(t, &rs)
+	e.expect(e.do(http.MethodPost, "/auth/refresh", map[string]string{"refreshToken": ls.RefreshToken}, ""), http.StatusUnauthorized, "refresh reuse")
+
+	// Logout revokes the session immediately, including its access token.
+	e.expect(e.do(http.MethodPost, "/auth/logout", map[string]string{"refreshToken": rs.RefreshToken}, ""), http.StatusNoContent, "logout")
+	e.expect(e.do(http.MethodGet, "/me", nil, rs.AccessToken), http.StatusUnauthorized, "me after logout")
+
+	// Account recovery: generic answer for unknown e-mails, working code for known ones.
+	e.expect(e.do(http.MethodPost, "/auth/password/forgot", map[string]string{"email": "ghost@test.local"}, ""), http.StatusAccepted, "forgot unknown")
+	if e.mail.last().To != "" {
+		t.Fatal("no e-mail must be sent for unknown accounts")
+	}
+	e.expect(e.do(http.MethodPost, "/auth/password/forgot", map[string]string{"email": "alice@test.local"}, ""), http.StatusAccepted, "forgot")
+	code := regexp.MustCompile(`[2-9A-Z]{8}`).FindString(e.mail.last().Body)
+	if code == "" {
+		t.Fatalf("no code in e-mail: %q", e.mail.last().Body)
+	}
+	e.expect(e.do(http.MethodPost, "/auth/password/reset", map[string]string{"email": "alice@test.local", "code": "AAAAAAAA", "newPassword": "NewPassword9"}, ""), http.StatusBadRequest, "wrong code")
+	e.expect(e.do(http.MethodPost, "/auth/password/reset", map[string]string{"email": "alice@test.local", "code": strings.ToLower(code), "newPassword": "NewPassword9"}, ""), http.StatusNoContent, "reset")
+	e.expect(e.do(http.MethodGet, "/me", nil, s.AccessToken), http.StatusUnauthorized, "sessions revoked after reset")
+	e.expect(e.do(http.MethodPost, "/auth/password/reset", map[string]string{"email": "alice@test.local", "code": code, "newPassword": "Another123"}, ""), http.StatusBadRequest, "code reuse")
+	e.expect(e.do(http.MethodPost, "/auth/login", map[string]string{"email": "alice@test.local", "password": "NewPassword9"}, ""), http.StatusOK, "login new password")
+}
+
+func TestProfileValidationAndPrivacy(t *testing.T) {
+	e := setup(t)
+	s := e.register("bob@test.local")
+	e.expect(e.do(http.MethodGet, "/profile", nil, s.AccessToken), http.StatusNotFound, "no profile yet")
+
+	minor := profilePayload("Bob", "man", []string{"woman"}, time.Now().AddDate(-17, 0, 0).Format("2006-01-02"))
+	r := e.do(http.MethodPut, "/profile", minor, s.AccessToken)
+	e.expect(r, http.StatusBadRequest, "underage")
+	if !strings.Contains(string(r.Body), "underage") {
+		t.Fatalf("expected underage code, got %s", r.Body)
+	}
+	bad := profilePayload("Bob", "man", []string{"woman"}, "1990-01-01")
+	bad["interestIds"] = []int{9999}
+	e.expect(e.do(http.MethodPut, "/profile", bad, s.AccessToken), http.StatusBadRequest, "unknown interest")
+
+	e.expect(e.do(http.MethodPut, "/profile", profilePayload("Bob", "man", []string{"woman"}, "1990-01-01"), s.AccessToken), http.StatusOK, "profile")
+	e.expect(e.do(http.MethodPut, "/profile/location", map[string]any{"latitude": 48.856613, "longitude": 2.352222}, s.AccessToken), http.StatusNoContent, "location")
+	e.expect(e.do(http.MethodPut, "/profile/location", map[string]any{"latitude": 123, "longitude": 2}, s.AccessToken), http.StatusBadRequest, "bad location")
+
+	var lat, lng float64
+	if err := e.pool.QueryRow(context.Background(), `SELECT latitude, longitude FROM profiles WHERE user_id = $1`, s.User.ID).Scan(&lat, &lng); err != nil {
+		t.Fatal(err)
+	}
+	if lat != 48.86 || lng != 2.35 {
+		t.Fatalf("coordinates must be stored rounded, got %v,%v", lat, lng)
+	}
+
+	r = e.do(http.MethodGet, "/profile", nil, s.AccessToken)
+	e.expect(r, http.StatusOK, "get profile")
+	if strings.Contains(string(r.Body), "48.86") || strings.Contains(string(r.Body), "latitude") {
+		t.Fatalf("coordinates must never be returned: %s", r.Body)
+	}
+	var mine struct {
+		Age       int  `json:"age"`
+		HasLoc    bool `json:"hasLocation"`
+		Interests []struct {
+			ID int `json:"id"`
+		} `json:"interests"`
+	}
+	r.decode(t, &mine)
+	if mine.Age < 36 || !mine.HasLoc || len(mine.Interests) != 3 {
+		t.Fatalf("unexpected profile %+v", mine)
+	}
+
+	r = e.do(http.MethodGet, "/interests", nil, s.AccessToken)
+	e.expect(r, http.StatusOK, "interests")
+	if !strings.Contains(string(r.Body), "Randonnée") {
+		t.Fatal("interest catalogue should be seeded")
+	}
+}
+
+func TestPhotosLifecycle(t *testing.T) {
+	e := setup(t)
+	s := e.register("carla@test.local")
+	e.expect(e.do(http.MethodPut, "/profile", profilePayload("Carla", "woman", []string{"man"}, "1992-03-03"), s.AccessToken), http.StatusOK, "profile")
+
+	e.expect(e.upload(http.MethodPost, "/photos", s.AccessToken, []byte("#!/bin/sh\nrm -rf /")), http.StatusBadRequest, "script upload")
+	e.expect(e.upload(http.MethodPost, "/photos", s.AccessToken, pngImage(t, 64, 64)), http.StatusBadRequest, "tiny image")
+
+	var photoIDs []string
+	for i := 0; i < 6; i++ {
+		r := e.upload(http.MethodPost, "/photos", s.AccessToken, pngImage(t, 400, 300))
+		e.expect(r, http.StatusCreated, fmt.Sprintf("upload %d", i))
+		var p struct {
+			ID  string `json:"id"`
+			URL string `json:"url"`
+		}
+		r.decode(t, &p)
+		photoIDs = append(photoIDs, p.ID)
+		if i == 0 {
+			// Signed URL works, tampered or unsigned URLs do not.
+			e.expect(e.do(http.MethodGet, p.URL, nil, ""), http.StatusOK, "media fetch")
+			e.expect(e.do(http.MethodGet, strings.Replace(p.URL, "sig=", "sig=x", 1), nil, ""), http.StatusNotFound, "tampered media")
+			e.expect(e.do(http.MethodGet, strings.Split(p.URL, "?")[0], nil, ""), http.StatusNotFound, "unsigned media")
+		}
+	}
+	e.expect(e.upload(http.MethodPost, "/photos", s.AccessToken, pngImage(t, 400, 300)), http.StatusConflict, "7th photo")
+
+	// Reorder: last photo becomes the main one.
+	order := append([]string{photoIDs[5]}, photoIDs[:5]...)
+	r := e.do(http.MethodPut, "/photos/order", map[string]any{"photoIds": order}, s.AccessToken)
+	e.expect(r, http.StatusOK, "reorder")
+	var list struct {
+		Photos []struct {
+			ID       string `json:"id"`
+			Position int    `json:"position"`
+		} `json:"photos"`
+	}
+	r.decode(t, &list)
+	if list.Photos[0].ID != photoIDs[5] || list.Photos[0].Position != 0 {
+		t.Fatalf("reorder failed: %+v", list.Photos)
+	}
+	e.expect(e.do(http.MethodPut, "/photos/order", map[string]any{"photoIds": photoIDs[:2]}, s.AccessToken), http.StatusBadRequest, "partial reorder")
+
+	// Another member cannot touch these photos.
+	other := e.register("intruder@test.local")
+	e.expect(e.do(http.MethodDelete, "/photos/"+photoIDs[0], nil, other.AccessToken), http.StatusNotFound, "foreign delete")
+	e.expect(e.upload(http.MethodPut, "/photos/"+photoIDs[0], other.AccessToken, pngImage(t, 300, 300)), http.StatusNotFound, "foreign replace")
+
+	// Replace keeps position, delete compacts positions and removes files.
+	e.expect(e.upload(http.MethodPut, "/photos/"+photoIDs[1], s.AccessToken, pngImage(t, 500, 500)), http.StatusOK, "replace")
+	e.expect(e.do(http.MethodDelete, "/photos/"+photoIDs[5], nil, s.AccessToken), http.StatusNoContent, "delete main")
+	if n := e.count(`SELECT COUNT(*) FROM photos WHERE user_id = $1 AND position = 0`, s.User.ID); n != 1 {
+		t.Fatal("positions must be compacted after delete")
+	}
+	files, _ := filepath.Glob(filepath.Join(e.uploadDir, "*.jpg"))
+	if len(files) != 10 { // 5 photos x (full + thumb)
+		t.Fatalf("expected 10 stored files, found %d", len(files))
+	}
+}
+
+func TestDiscoveryLikeMatchFlow(t *testing.T) {
+	e := setup(t)
+	alice := e.onboard("Alice", "woman", []string{"man"})
+	bob := e.onboard("Bob", "man", []string{"woman"})
+	carl := e.onboard("Carl", "man", []string{"man"})
+	dan := e.onboard("Dan", "man", []string{"woman"})
+
+	// Mutual preferences: Alice sees Bob and Dan, never Carl (interested in men only).
+	feed := ids(e.discover(alice.AccessToken))
+	if !feed[bob.User.ID] || !feed[dan.User.ID] || feed[carl.User.ID] || feed[alice.User.ID] {
+		t.Fatalf("unexpected feed for Alice: %v", feed)
+	}
+	if ids(e.discover(carl.AccessToken))[alice.User.ID] {
+		t.Fatal("Carl must not see Alice")
+	}
+	profiles := e.discover(alice.AccessToken)
+	for _, p := range profiles {
+		if p.DistanceKm == nil || *p.DistanceKm != 1 || len(p.Photos) != 1 {
+			t.Fatalf("expected approximate distance and photos: %+v", p)
+		}
+	}
+
+	// Incompatible like is refused server side.
+	r, _ := e.swipe(alice.AccessToken, carl.User.ID, "like")
+	e.expect(r, http.StatusNotFound, "incompatible like")
+	r, _ = e.swipe(alice.AccessToken, alice.User.ID, "like")
+	e.expect(r, http.StatusBadRequest, "self like")
+	r, _ = e.swipe(alice.AccessToken, bob.User.ID, "superlike")
+	e.expect(r, http.StatusBadRequest, "unknown action")
+
+	// Alice likes Bob: no match yet, Bob is notified and sees Alice in likes.
+	r, res := e.swipe(alice.AccessToken, bob.User.ID, "like")
+	e.expect(r, http.StatusOK, "alice likes bob")
+	if res.Matched {
+		t.Fatal("one-sided like must not match")
+	}
+	r, _ = e.swipe(alice.AccessToken, bob.User.ID, "like")
+	e.expect(r, http.StatusOK, "repeated like")
+	if n := e.count(`SELECT COUNT(*) FROM swipes WHERE swiper_id = $1`, alice.User.ID); n != 1 {
+		t.Fatalf("repeated like must not duplicate, got %d swipes", n)
+	}
+	if ids(e.discover(alice.AccessToken))[bob.User.ID] {
+		t.Fatal("already liked profile must not reappear")
+	}
+	r = e.do(http.MethodGet, "/likes", nil, bob.AccessToken)
+	e.expect(r, http.StatusOK, "likes")
+	if !strings.Contains(string(r.Body), alice.User.ID) {
+		t.Fatal("Bob should see Alice's like")
+	}
+	r = e.do(http.MethodGet, "/notifications", nil, bob.AccessToken)
+	if !strings.Contains(string(r.Body), `"type":"like"`) {
+		t.Fatalf("Bob should have a like notification: %s", r.Body)
+	}
+	bobFeed := e.discover(bob.AccessToken)
+	for _, p := range bobFeed {
+		if p.UserID == alice.User.ID && !p.LikedYou {
+			t.Fatal("feed should flag that Alice liked Bob")
+		}
+	}
+
+	// Bob likes back: match.
+	r, res = e.swipe(bob.AccessToken, alice.User.ID, "like")
+	e.expect(r, http.StatusOK, "bob likes alice")
+	if !res.Matched || res.Match == nil {
+		t.Fatal("reciprocal like must match")
+	}
+	r, res2 := e.swipe(bob.AccessToken, alice.User.ID, "like")
+	e.expect(r, http.StatusOK, "repeat after match")
+	if !res2.Matched || res2.Match.ID != res.Match.ID {
+		t.Fatal("repeated like must return the same match")
+	}
+	if n := e.count(`SELECT COUNT(*) FROM matches`); n != 1 {
+		t.Fatalf("expected exactly one match, got %d", n)
+	}
+	r = e.do(http.MethodGet, "/notifications", nil, alice.AccessToken)
+	if !strings.Contains(string(r.Body), `"type":"match"`) {
+		t.Fatalf("Alice should have a match notification: %s", r.Body)
+	}
+	r = e.do(http.MethodGet, "/conversations", nil, alice.AccessToken)
+	if !strings.Contains(string(r.Body), res.Match.ID) {
+		t.Fatal("match must appear in conversations")
+	}
+	r = e.do(http.MethodGet, "/me", nil, alice.AccessToken)
+	if !strings.Contains(string(r.Body), `"onboardingComplete":true`) {
+		t.Fatal("onboarding should be complete")
+	}
+
+	// Pass hides a profile; resetting passes shows it again.
+	r, _ = e.swipe(alice.AccessToken, dan.User.ID, "pass")
+	e.expect(r, http.StatusOK, "pass")
+	if ids(e.discover(alice.AccessToken))[dan.User.ID] {
+		t.Fatal("passed profile must not reappear")
+	}
+	e.expect(e.do(http.MethodDelete, "/swipes/passes", nil, alice.AccessToken), http.StatusOK, "reset passes")
+	if !ids(e.discover(alice.AccessToken))[dan.User.ID] {
+		t.Fatal("passed profile should come back after reset")
+	}
+}
+
+func TestConcurrentLikesCreateSingleMatch(t *testing.T) {
+	e := setup(t)
+	for round := 0; round < 5; round++ {
+		a := e.onboard(fmt.Sprintf("Anna%c", 'a'+round), "woman", []string{"man"})
+		b := e.onboard(fmt.Sprintf("Bruno%c", 'a'+round), "man", []string{"woman"})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); e.swipe(a.AccessToken, b.User.ID, "like") }()
+		go func() { defer wg.Done(); e.swipe(b.AccessToken, a.User.ID, "like") }()
+		wg.Wait()
+		if n := e.count(`SELECT COUNT(*) FROM matches WHERE user_a_id = LEAST($1::uuid, $2::uuid) AND user_b_id = GREATEST($1::uuid, $2::uuid)`, a.User.ID, b.User.ID); n != 1 {
+			t.Fatalf("round %d: expected one match, got %d", round, n)
+		}
+	}
+}
+
+func (e *env) match(a, b member) string {
+	e.t.Helper()
+	e.swipe(a.AccessToken, b.User.ID, "like")
+	_, res := e.swipe(b.AccessToken, a.User.ID, "like")
+	if !res.Matched {
+		e.t.Fatal("expected match")
+	}
+	return res.Match.ID
+}
+
+func TestChatPermissionsAndReadState(t *testing.T) {
+	e := setup(t)
+	alice := e.onboard("Alice", "woman", []string{"man"})
+	bob := e.onboard("Bob", "man", []string{"woman"})
+	eve := e.onboard("Eve", "woman", []string{"man"})
+	matchID := e.match(alice, bob)
+	base := "/conversations/" + matchID
+
+	// Outsiders can neither read nor write, and get a 404 (no existence leak).
+	e.expect(e.do(http.MethodGet, base+"/messages", nil, eve.AccessToken), http.StatusNotFound, "eve reads")
+	e.expect(e.do(http.MethodPost, base+"/messages", map[string]string{"body": "hi"}, eve.AccessToken), http.StatusNotFound, "eve writes")
+	e.expect(e.do(http.MethodGet, base, nil, eve.AccessToken), http.StatusNotFound, "eve opens")
+	e.expect(e.do(http.MethodDelete, "/matches/"+matchID, nil, eve.AccessToken), http.StatusNotFound, "eve unmatches")
+	e.expect(e.do(http.MethodGet, "/conversations/not-a-uuid/messages", nil, alice.AccessToken), http.StatusBadRequest, "bad id")
+
+	e.expect(e.do(http.MethodPost, base+"/messages", map[string]string{"body": "   "}, alice.AccessToken), http.StatusBadRequest, "empty message")
+	for i := 0; i < 18; i++ {
+		e.expect(e.do(http.MethodPost, base+"/messages", map[string]string{"body": fmt.Sprintf("message %d", i)}, alice.AccessToken), http.StatusCreated, "send")
+	}
+
+	var conv struct {
+		Conversations []struct {
+			UnreadCount     int        `json:"unreadCount"`
+			OtherLastReadAt *time.Time `json:"otherLastReadAt"`
+			LastMessage     *struct {
+				Body string `json:"body"`
+			} `json:"lastMessage"`
+		} `json:"conversations"`
+	}
+	e.do(http.MethodGet, "/conversations", nil, bob.AccessToken).decode(t, &conv)
+	if len(conv.Conversations) != 1 || conv.Conversations[0].UnreadCount != 18 || conv.Conversations[0].LastMessage.Body != "message 17" {
+		t.Fatalf("unexpected conversation state %+v", conv)
+	}
+
+	// Cursor pagination, newest first.
+	var page struct {
+		Messages []struct {
+			Body string `json:"body"`
+		} `json:"messages"`
+		NextCursor *string `json:"nextCursor"`
+	}
+	e.do(http.MethodGet, base+"/messages?limit=10", nil, bob.AccessToken).decode(t, &page)
+	if len(page.Messages) != 10 || page.Messages[0].Body != "message 17" || page.NextCursor == nil {
+		t.Fatalf("unexpected first page: %d messages", len(page.Messages))
+	}
+	var page2 struct {
+		Messages   []struct{} `json:"messages"`
+		NextCursor *string    `json:"nextCursor"`
+	}
+	e.do(http.MethodGet, base+"/messages?limit=10&before="+urlEscape(*page.NextCursor), nil, bob.AccessToken).decode(t, &page2)
+	if len(page2.Messages) != 8 || page2.NextCursor != nil {
+		t.Fatalf("unexpected second page: %d messages", len(page2.Messages))
+	}
+
+	e.expect(e.do(http.MethodPost, base+"/read", nil, bob.AccessToken), http.StatusNoContent, "read")
+	e.do(http.MethodGet, "/conversations", nil, bob.AccessToken).decode(t, &conv)
+	if conv.Conversations[0].UnreadCount != 0 {
+		t.Fatal("unread count should reset after read")
+	}
+	e.do(http.MethodGet, "/conversations", nil, alice.AccessToken).decode(t, &conv)
+	if conv.Conversations[0].OtherLastReadAt == nil {
+		t.Fatal("Alice should see Bob's read receipt")
+	}
+
+	// Local clear only affects the caller.
+	e.expect(e.do(http.MethodPost, base+"/clear", nil, alice.AccessToken), http.StatusNoContent, "clear")
+	e.do(http.MethodGet, base+"/messages", nil, alice.AccessToken).decode(t, &page)
+	if len(page.Messages) != 0 {
+		t.Fatal("cleared history must be hidden for Alice")
+	}
+	e.do(http.MethodGet, base+"/messages", nil, bob.AccessToken).decode(t, &page)
+	if len(page.Messages) == 0 {
+		t.Fatal("Bob still sees the history")
+	}
+
+	// Unmatch removes the conversation for both.
+	e.expect(e.do(http.MethodDelete, "/matches/"+matchID, nil, bob.AccessToken), http.StatusNoContent, "unmatch")
+	e.expect(e.do(http.MethodGet, base+"/messages", nil, alice.AccessToken), http.StatusNotFound, "after unmatch")
+	if ids(e.discover(alice.AccessToken))[bob.User.ID] {
+		t.Fatal("unmatched member must not reappear in discovery")
+	}
+}
+
+func urlEscape(v string) string {
+	return strings.NewReplacer("+", "%2B", ":", "%3A").Replace(v)
+}
+
+func TestRealtimeMessageDelivery(t *testing.T) {
+	e := setup(t)
+	alice := e.onboard("Alice", "woman", []string{"man"})
+	bob := e.onboard("Bob", "man", []string{"woman"})
+	matchID := e.match(alice, bob)
+
+	srv := httptest.NewServer(e.router)
+	defer srv.Close()
+
+	var ticket struct {
+		Ticket string `json:"ticket"`
+	}
+	e.do(http.MethodPost, "/realtime/ticket", nil, bob.AccessToken).decode(t, &ticket)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/realtime?ticket=" + ticket.Ticket
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
-		t.Fatalf("create organization: %v", err)
+		t.Fatalf("dial: %v", err)
 	}
-	return organizationID
-}
+	defer conn.Close(websocket.StatusNormalClosure, "")
 
-func moveUserToOrganization(t *testing.T, pool *pgxpool.Pool, userID, organizationID string) {
-	t.Helper()
-	commandTag, err := pool.Exec(context.Background(), `
-		UPDATE users
-		SET organization_id = $2
-		WHERE id = $1
-	`, userID, organizationID)
+	// Tickets are single use.
+	if _, _, err := websocket.Dial(ctx, wsURL, nil); err == nil {
+		t.Fatal("ticket reuse must be rejected")
+	}
+
+	time.Sleep(50 * time.Millisecond) // let the server register the connection
+	e.expect(e.do(http.MethodPost, "/conversations/"+matchID+"/messages", map[string]string{"body": "en direct"}, alice.AccessToken), http.StatusCreated, "send")
+
+	_, data, err := conn.Read(ctx)
 	if err != nil {
-		t.Fatalf("move user to organization: %v", err)
+		t.Fatalf("read: %v", err)
 	}
-	if commandTag.RowsAffected() != 1 {
-		t.Fatalf("expected 1 moved user, got %d", commandTag.RowsAffected())
+	var event struct {
+		Type string `json:"type"`
+		Data struct {
+			Body    string `json:"body"`
+			MatchID string `json:"matchId"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Type != "message.new" || event.Data.Body != "en direct" || event.Data.MatchID != matchID {
+		t.Fatalf("unexpected event %s", data)
 	}
 }
 
-func cleanupOrganizations(t *testing.T, pool *pgxpool.Pool, organizationIDs []string) {
-	t.Helper()
-	_, err := pool.Exec(context.Background(), `DELETE FROM organizations WHERE id = ANY($1)`, organizationIDs)
-	if err != nil {
-		t.Fatalf("cleanup organizations: %v", err)
+func TestBlockAndReport(t *testing.T) {
+	e := setup(t)
+	alice := e.onboard("Alice", "woman", []string{"man"})
+	bob := e.onboard("Bob", "man", []string{"woman"})
+	dan := e.onboard("Dan", "man", []string{"woman"})
+	matchID := e.match(alice, bob)
+
+	e.expect(e.do(http.MethodGet, "/profiles/"+bob.User.ID, nil, alice.AccessToken), http.StatusOK, "view matched profile")
+	e.expect(e.do(http.MethodPost, "/blocks", map[string]string{"userId": alice.User.ID}, alice.AccessToken), http.StatusBadRequest, "self block")
+	e.expect(e.do(http.MethodPost, "/blocks", map[string]string{"userId": bob.User.ID}, alice.AccessToken), http.StatusNoContent, "block")
+	e.expect(e.do(http.MethodPost, "/blocks", map[string]string{"userId": bob.User.ID}, alice.AccessToken), http.StatusNoContent, "block idempotent")
+
+	e.expect(e.do(http.MethodGet, "/conversations/"+matchID+"/messages", nil, bob.AccessToken), http.StatusNotFound, "conversation gone")
+	e.expect(e.do(http.MethodGet, "/profiles/"+alice.User.ID, nil, bob.AccessToken), http.StatusNotFound, "blocked profile hidden")
+	e.expect(e.do(http.MethodGet, "/profiles/"+bob.User.ID, nil, alice.AccessToken), http.StatusNotFound, "blocked profile hidden both ways")
+	r, _ := e.swipe(bob.AccessToken, alice.User.ID, "like")
+	e.expect(r, http.StatusNotFound, "cannot like a member who blocked you")
+	if ids(e.discover(bob.AccessToken))[alice.User.ID] {
+		t.Fatal("blocked member must not appear in discovery")
 	}
+
+	r = e.do(http.MethodGet, "/blocks", nil, alice.AccessToken)
+	if !strings.Contains(string(r.Body), "Bob") {
+		t.Fatalf("block list should contain Bob: %s", r.Body)
+	}
+	e.expect(e.do(http.MethodDelete, "/blocks/"+bob.User.ID, nil, alice.AccessToken), http.StatusNoContent, "unblock")
+
+	// Reports are validated, stored and block by default.
+	e.expect(e.do(http.MethodPost, "/reports", map[string]any{"userId": dan.User.ID, "reason": "because"}, alice.AccessToken), http.StatusBadRequest, "bad reason")
+	e.expect(e.do(http.MethodPost, "/reports", map[string]any{"userId": dan.User.ID, "reason": "harassment", "details": "messages insistants"}, alice.AccessToken), http.StatusCreated, "report")
+	e.expect(e.do(http.MethodPost, "/reports", map[string]any{"userId": dan.User.ID, "reason": "scam"}, alice.AccessToken), http.StatusCreated, "report again (upsert)")
+	if n := e.count(`SELECT COUNT(*) FROM reports WHERE reported_id = $1 AND status = 'open'`, dan.User.ID); n != 1 {
+		t.Fatalf("expected one open report, got %d", n)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM blocks WHERE blocker_id = $1 AND blocked_id = $2`, alice.User.ID, dan.User.ID); n != 1 {
+		t.Fatal("report should block by default")
+	}
+	e.expect(e.do(http.MethodPost, "/reports", map[string]any{"userId": "00000000-0000-0000-0000-000000000000", "reason": "other"}, alice.AccessToken), http.StatusNotFound, "unknown user")
 }
 
-func containsUser(users []userResponse, userID string) bool {
-	for _, user := range users {
-		if user.ID == userID {
-			return true
+func TestAccountDeletionRemovesEverything(t *testing.T) {
+	e := setup(t)
+	alice := e.onboard("Alice", "woman", []string{"man"})
+	bob := e.onboard("Bob", "man", []string{"woman"})
+	matchID := e.match(alice, bob)
+	e.do(http.MethodPost, "/conversations/"+matchID+"/messages", map[string]string{"body": "coucou"}, bob.AccessToken)
+	e.expect(e.do(http.MethodPost, "/reports", map[string]any{"userId": alice.User.ID, "reason": "other", "block": false}, bob.AccessToken), http.StatusCreated, "report")
+
+	e.expect(e.do(http.MethodDelete, "/me", map[string]string{"password": "WrongPass1"}, bob.AccessToken), http.StatusUnauthorized, "wrong password")
+	e.expect(e.do(http.MethodDelete, "/me", map[string]string{"password": testPassword}, bob.AccessToken), http.StatusNoContent, "delete")
+
+	e.expect(e.do(http.MethodGet, "/me", nil, bob.AccessToken), http.StatusUnauthorized, "token after deletion")
+	e.expect(e.do(http.MethodPost, "/auth/login", map[string]string{"email": "bob@test.local", "password": testPassword}, ""), http.StatusUnauthorized, "login after deletion")
+	for table, query := range map[string]string{
+		"profiles": `SELECT COUNT(*) FROM profiles WHERE user_id = $1`,
+		"photos":   `SELECT COUNT(*) FROM photos WHERE user_id = $1`,
+		"swipes":   `SELECT COUNT(*) FROM swipes WHERE swiper_id = $1 OR target_id = $1`,
+		"matches":  `SELECT COUNT(*) FROM matches WHERE user_a_id = $1 OR user_b_id = $1`,
+		"messages": `SELECT COUNT(*) FROM messages WHERE sender_id = $1`,
+		"sessions": `SELECT COUNT(*) FROM sessions WHERE user_id = $1`,
+	} {
+		if n := e.count(query, bob.User.ID); n != 0 {
+			t.Fatalf("%s still holds %d rows for the deleted user", table, n)
 		}
 	}
-	return false
+	if n := e.count(`SELECT COUNT(*) FROM reports WHERE reporter_id IS NULL`); n != 1 {
+		t.Fatal("reports are kept for moderation but detached from the deleted account")
+	}
+	files, _ := filepath.Glob(filepath.Join(e.uploadDir, "*.jpg"))
+	if len(files) != 2 {
+		t.Fatalf("only Alice's 2 files should remain, found %d", len(files))
+	}
+	var conv struct {
+		Conversations []struct{} `json:"conversations"`
+	}
+	e.do(http.MethodGet, "/conversations", nil, alice.AccessToken).decode(t, &conv)
+	if len(conv.Conversations) != 0 {
+		t.Fatal("conversation with a deleted account must disappear")
+	}
 }
 
-func containsChat(chats []chatSummaryResponse, userID string) bool {
-	for _, chat := range chats {
-		if chat.User.ID == userID {
-			return true
-		}
-	}
-	return false
-}
+func TestNotificationsReadFlow(t *testing.T) {
+	e := setup(t)
+	alice := e.onboard("Alice", "woman", []string{"man"})
+	bob := e.onboard("Bob", "man", []string{"woman"})
+	e.match(alice, bob)
 
-func containsPost(posts []postResponse, postID string) bool {
-	for _, post := range posts {
-		if post.ID == postID {
-			return true
-		}
+	var list struct {
+		Notifications []struct {
+			ID     string     `json:"id"`
+			ReadAt *time.Time `json:"readAt"`
+		} `json:"notifications"`
+		UnreadCount int `json:"unreadCount"`
 	}
-	return false
-}
-
-func containsComment(comments []commentResponse, commentID string) bool {
-	for _, comment := range comments {
-		if comment.ID == commentID {
-			return true
-		}
+	e.do(http.MethodGet, "/notifications", nil, bob.AccessToken).decode(t, &list)
+	if list.UnreadCount != 2 { // like + match
+		t.Fatalf("expected 2 unread notifications, got %d", list.UnreadCount)
 	}
-	return false
-}
-
-func containsNotification(notifications []notificationResponse, notificationID string) bool {
-	for _, notification := range notifications {
-		if notification.ID == notificationID {
-			return true
-		}
+	e.expect(e.do(http.MethodPost, "/notifications/"+list.Notifications[0].ID+"/read", nil, alice.AccessToken), http.StatusNotFound, "foreign notification")
+	e.expect(e.do(http.MethodPost, "/notifications/"+list.Notifications[0].ID+"/read", nil, bob.AccessToken), http.StatusNoContent, "read one")
+	e.do(http.MethodGet, "/notifications", nil, bob.AccessToken).decode(t, &list)
+	if list.UnreadCount != 1 {
+		t.Fatalf("expected 1 unread, got %d", list.UnreadCount)
 	}
-	return false
-}
-
-func containsFile(files []fileResponse, fileID string) bool {
-	for _, file := range files {
-		if file.ID == fileID {
-			return true
-		}
+	e.expect(e.do(http.MethodPost, "/notifications/read-all", nil, bob.AccessToken), http.StatusNoContent, "read all")
+	r := e.do(http.MethodGet, "/notifications/unread-count", nil, bob.AccessToken)
+	if !strings.Contains(string(r.Body), `"unreadCount":0`) {
+		t.Fatalf("unexpected unread count %s", r.Body)
 	}
-	return false
 }
