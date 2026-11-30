@@ -150,7 +150,16 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	if h == "" {
 		return ErrInvalidRefreshToken
 	}
-	return s.repo.RevokeSessionByTokenHash(ctx, h)
+	userID, err := s.repo.RevokeSessionByTokenHash(ctx, h)
+	if err != nil {
+		return err
+	}
+	// Close live sockets; the member's other devices reconnect with their
+	// own (still valid) sessions.
+	if userID != "" && s.hooks.SessionsRevoked != nil {
+		s.hooks.SessionsRevoked(userID)
+	}
+	return nil
 }
 
 func (s *Service) Me(ctx context.Context, userID string) (User, error) {
