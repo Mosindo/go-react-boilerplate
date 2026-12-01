@@ -4,167 +4,114 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"example.com/api/internal/platform/realtime"
 )
 
 var (
-	ErrUserNotFound         = errors.New("user not found")
-	ErrValidateChatTarget   = errors.New("could not validate chat target")
-	ErrMessageContentNeeded = errors.New("message content required")
+	ErrNoAccess       = errors.New("conversation not found")
+	ErrEmptyMessage   = errors.New("message cannot be empty")
+	ErrMessageTooLong = errors.New("message is too long (2000 characters max)")
+	ErrInvalidCursor  = errors.New("invalid cursor")
 )
 
 type Service struct {
-	repo Repository
+	repo      Repository
+	publisher realtime.Publisher
 }
 
-const (
-	defaultChatsLimit        = 20
-	maxChatsLimit            = 100
-	defaultChatMessagesLimit = 200
-	maxChatMessagesLimit     = 500
-)
-
-func NewService(repo Repository) *Service {
-	return &Service{repo: repo}
+func NewService(repo Repository, publisher realtime.Publisher) *Service {
+	return &Service{repo: repo, publisher: publisher}
 }
 
-func (s *Service) ListChats(ctx context.Context, organizationID, userID string) ([]ChatSummary, error) {
-	chats, err := s.repo.ListChats(ctx, organizationID, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	payload := make([]ChatSummary, 0, len(chats))
-	for _, chat := range chats {
-		item := ChatSummary{
-			UserID:        chat.UserID,
-			UserEmail:     chat.UserEmail,
-			UserCreatedAt: chat.UserCreatedAt,
+// NormalizeMessage trims a message and strips control characters (except
+// newlines/tabs) while enforcing the size limit.
+func NormalizeMessage(content string) (string, error) {
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
 		}
-		if chat.LastMessage != nil {
-			item.LastMessage = &ChatMessagePreview{
-				Content:   chat.LastMessage.Content,
-				CreatedAt: chat.LastMessage.CreatedAt,
-			}
+		if unicode.IsControl(r) {
+			return -1
 		}
-		payload = append(payload, item)
+		return r
+	}, content)
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return "", ErrEmptyMessage
 	}
-
-	return payload, nil
+	if utf8.RuneCountInString(cleaned) > MaxMessageRunes {
+		return "", ErrMessageTooLong
+	}
+	return cleaned, nil
 }
 
-func (s *Service) ListChatsWithPagination(ctx context.Context, organizationID, userID string, limit, offset int) ([]ChatSummary, error) {
-	normalizedLimit := normalizeChatsLimit(limit)
-	normalizedOffset := normalizeChatsOffset(offset)
-	chats, err := s.repo.ListChatsWithPagination(ctx, organizationID, userID, normalizedLimit, normalizedOffset)
-	if err != nil {
-		return nil, err
+func (s *Service) access(ctx context.Context, conversationID, userID string) (access, error) {
+	a, err := s.repo.Access(ctx, conversationID, userID)
+	if errors.Is(err, ErrRepoNoAccess) {
+		return access{}, ErrNoAccess
 	}
+	return a, err
+}
 
-	payload := make([]ChatSummary, 0, len(chats))
-	for _, chat := range chats {
-		item := ChatSummary{
-			UserID:        chat.UserID,
-			UserEmail:     chat.UserEmail,
-			UserCreatedAt: chat.UserCreatedAt,
+func (s *Service) Messages(ctx context.Context, conversationID, userID, beforeID string, limit int) (MessagesResponse, error) {
+	a, err := s.access(ctx, conversationID, userID)
+	if err != nil {
+		return MessagesResponse{}, err
+	}
+	msgs, err := s.repo.ListMessages(ctx, conversationID, beforeID, limit+1)
+	if err != nil {
+		if errors.Is(err, ErrRepoCursorInvalid) {
+			return MessagesResponse{}, ErrInvalidCursor
 		}
-		if chat.LastMessage != nil {
-			item.LastMessage = &ChatMessagePreview{
-				Content:   chat.LastMessage.Content,
-				CreatedAt: chat.LastMessage.CreatedAt,
-			}
-		}
-		payload = append(payload, item)
+		return MessagesResponse{}, err
 	}
-
-	return payload, nil
-}
-
-func (s *Service) ListMessages(ctx context.Context, organizationID, userID, otherUserID string) ([]ChatMessage, error) {
-	return s.ListMessagesWithLimit(ctx, organizationID, userID, otherUserID, defaultChatMessagesLimit)
-}
-
-func (s *Service) ListMessagesWithLimit(ctx context.Context, organizationID, userID, otherUserID string, limit int) ([]ChatMessage, error) {
-	if err := s.ensureCanChat(ctx, organizationID, userID, otherUserID); err != nil {
-		return nil, err
+	hasMore := len(msgs) > limit
+	if hasMore {
+		msgs = msgs[1:]
 	}
-
-	normalizedLimit := normalizeChatMessagesLimit(limit)
-	messages, err := s.repo.ListMessages(ctx, userID, otherUserID, normalizedLimit)
+	readAt, err := s.repo.OtherLastReadAt(ctx, conversationID, a.OtherUserID)
 	if err != nil {
-		return nil, err
+		return MessagesResponse{}, err
 	}
-	payload := make([]ChatMessage, 0, len(messages))
-	for _, message := range messages {
-		payload = append(payload, ChatMessage{
-			ID:              message.ID,
-			SenderUserID:    message.SenderUserID,
-			RecipientUserID: message.RecipientUserID,
-			Content:         message.Content,
-			CreatedAt:       message.CreatedAt,
-		})
-	}
-	return payload, nil
+	return MessagesResponse{Messages: msgs, HasMore: hasMore, OtherLastReadAt: readAt}, nil
 }
 
-func (s *Service) SendMessage(ctx context.Context, organizationID, userID, otherUserID, content string) (ChatMessage, error) {
-	if err := s.ensureCanChat(ctx, organizationID, userID, otherUserID); err != nil {
-		return ChatMessage{}, err
-	}
-
-	normalizedContent := strings.TrimSpace(content)
-	if normalizedContent == "" {
-		return ChatMessage{}, ErrMessageContentNeeded
-	}
-
-	message, err := s.repo.CreateMessage(ctx, userID, otherUserID, normalizedContent)
+func (s *Service) Send(ctx context.Context, conversationID, userID, content string) (Message, error) {
+	normalized, err := NormalizeMessage(content)
 	if err != nil {
-		return ChatMessage{}, err
+		return Message{}, err
 	}
-
-	return ChatMessage{
-		ID:              message.ID,
-		SenderUserID:    message.SenderUserID,
-		RecipientUserID: message.RecipientUserID,
-		Content:         message.Content,
-		CreatedAt:       message.CreatedAt,
-	}, nil
-}
-
-func (s *Service) ensureCanChat(ctx context.Context, organizationID, userID, otherUserID string) error {
-	exists, err := s.repo.UserExists(ctx, organizationID, otherUserID)
+	a, err := s.access(ctx, conversationID, userID)
 	if err != nil {
-		return ErrValidateChatTarget
+		return Message{}, err
 	}
-	if !exists {
-		return ErrUserNotFound
+	msg, err := s.repo.CreateMessage(ctx, conversationID, userID, a.OtherUserID, normalized)
+	if err != nil {
+		return Message{}, err
 	}
-
-	return nil
+	if s.publisher != nil {
+		s.publisher.Publish(a.OtherUserID, "message.created", msg)
+		s.publisher.Publish(userID, "message.created", msg)
+	}
+	return msg, nil
 }
 
-func normalizeChatMessagesLimit(limit int) int {
-	if limit <= 0 {
-		return defaultChatMessagesLimit
+func (s *Service) MarkRead(ctx context.Context, conversationID, userID string) (ReadEvent, error) {
+	a, err := s.access(ctx, conversationID, userID)
+	if err != nil {
+		return ReadEvent{}, err
 	}
-	if limit > maxChatMessagesLimit {
-		return maxChatMessagesLimit
+	at, err := s.repo.MarkRead(ctx, conversationID, userID)
+	if err != nil {
+		return ReadEvent{}, err
 	}
-	return limit
-}
-
-func normalizeChatsLimit(limit int) int {
-	if limit <= 0 {
-		return defaultChatsLimit
+	ev := ReadEvent{ConversationID: conversationID, UserID: userID, ReadAt: at}
+	if s.publisher != nil {
+		s.publisher.Publish(a.OtherUserID, "conversation.read", ev)
+		s.publisher.Publish(userID, "conversation.read", ev)
 	}
-	if limit > maxChatsLimit {
-		return maxChatsLimit
-	}
-	return limit
-}
-
-func normalizeChatsOffset(offset int) int {
-	if offset < 0 {
-		return 0
-	}
-	return offset
+	return ev, nil
 }
