@@ -883,3 +883,10 @@ func TestAuthRateLimit(t *testing.T) {
 		t.Fatal("login endpoint must be rate limited")
 	}
 }
+
+func TestOversizedJSONBodyIsRejected(t *testing.T) {
+	env := setupEnv(t)
+	big := strings.Repeat("a", 100<<10)
+	r := env.do(http.MethodPost, "/auth/login", map[string]string{"email": big + "@accord.test", "password": "Password123"}, "")
+	env.expect(r, http.StatusRequestEntityTooLarge, "oversized body")
+}

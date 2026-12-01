@@ -62,7 +62,7 @@ function MainTabs() {
       <Tabs.Screen
         component={DiscoverScreen}
         name="Discover"
-        options={{ title: "Découvrir", tabBarTestID: "tab-discover" }}
+        options={{ title: "Découvrir", tabBarButtonTestID: "tab-discover" }}
       />
       <Tabs.Screen
         component={MatchesScreen}
@@ -70,7 +70,7 @@ function MainTabs() {
         options={{
           title: "Matchs",
           tabBarBadge: matchesBadge > 0 ? matchesBadge : undefined,
-          tabBarTestID: "tab-matches"
+          tabBarButtonTestID: "tab-matches"
         }}
       />
       <Tabs.Screen
@@ -79,10 +79,10 @@ function MainTabs() {
         options={{
           title: "Activité",
           tabBarBadge: unreadNotifications > 0 ? unreadNotifications : undefined,
-          tabBarTestID: "tab-activity"
+          tabBarButtonTestID: "tab-activity"
         }}
       />
-      <Tabs.Screen component={MeScreen} name="Me" options={{ title: "Profil", tabBarTestID: "tab-me" }} />
+      <Tabs.Screen component={MeScreen} name="Me" options={{ title: "Profil", tabBarButtonTestID: "tab-me" }} />
     </Tabs.Navigator>
   );
 }

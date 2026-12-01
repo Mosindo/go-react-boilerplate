@@ -24,7 +24,13 @@ const OUT = path.join(__dirname, "output");
 const PASSWORD = "Password123";
 
 function serveDist() {
-  const types = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".ttf": "font/ttf", ".png": "image/png" };
+  const types = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".json": "application/json",
+    ".ttf": "font/ttf",
+    ".png": "image/png"
+  };
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent((req.url || "/").split("?")[0]);
     let file = path.normalize(path.join(DIST, url));
@@ -41,7 +47,11 @@ async function call(method, p, { token, body, form } = {}) {
   const headers = { Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(`${API}${p}`, { method, headers, body: form ?? (body !== undefined ? JSON.stringify(body) : undefined) });
+  const res = await fetch(`${API}${p}`, {
+    method,
+    headers,
+    body: form ?? (body !== undefined ? JSON.stringify(body) : undefined)
+  });
   const text = await res.text();
   if (!res.ok) throw new Error(`${method} ${p} → ${res.status} ${text}`);
   return text ? JSON.parse(text) : null;
@@ -54,9 +64,20 @@ async function createCounterpart() {
   const token = auth.accessToken;
   await call("PUT", "/me/profile", {
     token,
-    body: { firstName: "Béa", birthdate: "1994-03-08", gender: "woman", bio: "Randonnée le matin, concerts le soir.", relationshipGoal: "long_term", city: "Lyon", interests: ["hiking", "music", "coffee"] }
+    body: {
+      firstName: "Béa",
+      birthdate: "1994-03-08",
+      gender: "woman",
+      bio: "Randonnée le matin, concerts le soir.",
+      relationshipGoal: "long_term",
+      city: "Lyon",
+      interests: ["hiking", "music", "coffee"]
+    }
   });
-  await call("PUT", "/me/preferences", { token, body: { interestedIn: ["man"], minAge: 18, maxAge: 99, maxDistanceKm: 100, discoverable: true, showDistance: true } });
+  await call("PUT", "/me/preferences", {
+    token,
+    body: { interestedIn: ["man"], minAge: 18, maxAge: 99, maxDistanceKm: 100, discoverable: true, showDistance: true }
+  });
   const form = new FormData();
   form.append("photo", new Blob([makePng(480, 640, [232, 140, 110], [90, 40, 70])], { type: "image/png" }), "bea.png");
   await call("POST", "/me/photos", { token, form });
@@ -134,7 +155,9 @@ async function main() {
       await byId("onboarding-error").waitFor();
       const chooser = page.waitForEvent("filechooser");
       await byId("photo-add").click();
-      await (await chooser).setFiles({ name: "leo.png", mimeType: "image/png", buffer: makePng(600, 800, [120, 170, 150], [30, 60, 55]) });
+      await (
+        await chooser
+      ).setFiles({ name: "leo.png", mimeType: "image/png", buffer: makePng(600, 800, [120, 170, 150], [30, 60, 55]) });
       await byId("photo-slot-0").waitFor({ timeout: 20_000 });
       await byId("onboarding-next").click();
       await byId("onboarding-location").waitFor();
@@ -155,12 +178,19 @@ async function main() {
     await step("view full profile", async () => {
       await byId("card-open").first().click();
       await byId("profile-detail").waitFor();
-      await page.getByText("Randonnée le matin").waitFor();
+      await byId("profile-detail").getByText("Randonnée le matin").waitFor();
       await byId("header-back").or(page.getByLabel("Retour").first()).first().click();
       await byId("discover-screen").waitFor();
     });
 
     await step("like creates a match", async () => {
+      // Other members (e.g. seeded demo profiles) may rank first: pass them.
+      for (let i = 0; i < 50; i++) {
+        const label = await byId("discover-like").getAttribute("aria-label");
+        if (label && label.endsWith("Béa")) break;
+        await byId("discover-pass").click();
+        await page.waitForTimeout(400);
+      }
       await byId("discover-like").click();
       await byId("match-modal").waitFor({ timeout: 10_000 });
       await page.getByText("un match").waitFor();
@@ -177,13 +207,17 @@ async function main() {
       const matches = await call("GET", "/matches", { token: bea.token });
       conversationId = matches.matches.find((m) => m.user.userId === leoId).conversationId;
       const msgs = await call("GET", `/conversations/${conversationId}/messages`, { token: bea.token });
-      if (!msgs.messages.some((m) => m.content.includes("Une rando ce week-end"))) throw new Error("message not persisted");
+      if (!msgs.messages.some((m) => m.content.includes("Une rando ce week-end")))
+        throw new Error("message not persisted");
     });
 
     await step("chat realtime receive and read receipt", async () => {
       await call("POST", `/conversations/${conversationId}/read`, { token: bea.token });
       await page.getByText("Vu", { exact: true }).waitFor({ timeout: 10_000 });
-      await call("POST", `/conversations/${conversationId}/messages`, { token: bea.token, body: { content: "Avec plaisir, samedi 9h ?" } });
+      await call("POST", `/conversations/${conversationId}/messages`, {
+        token: bea.token,
+        body: { content: "Avec plaisir, samedi 9h ?" }
+      });
       await page.getByText("Avec plaisir, samedi 9h ?").waitFor({ timeout: 10_000 });
     });
 
@@ -207,7 +241,8 @@ async function main() {
     });
 
     const remaining = await call("GET", "/matches", { token: bea.token });
-    if (remaining.matches.some((m) => m.user.userId === leoId)) throw new Error("deleted account still visible to its match");
+    if (remaining.matches.some((m) => m.user.userId === leoId))
+      throw new Error("deleted account still visible to its match");
     if (consoleErrors.length > 0) throw new Error(`page errors: ${consoleErrors.join(" | ")}`);
     console.log("[e2e-web] PASS");
   } catch (err) {

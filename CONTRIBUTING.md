@@ -1,11 +1,12 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to **Accord**.
 
 ## Ground Rules
 
-- Keep the repository generic and reusable.
-- Avoid introducing product-specific naming into shared modules.
+- Accord is free for its members: never add paywalls, subscriptions or usage caps.
+- Keep `internal/platform` domain-agnostic; dating logic lives in `internal/features`.
+- Privacy first: never expose e-mails, birthdates or coordinates of other members.
 - Prefer incremental changes over broad refactors.
 - Update documentation when behavior, architecture, or setup changes.
 
@@ -35,7 +36,7 @@ Use short, descriptive branch names:
 - `feat/user-profiles`
 - `fix/chat-pagination`
 - `docs/architecture-update`
-- `chore/qa-lite-cleanup`
+- `chore/ci-cache`
 
 For automated agent work, use the `codex/` prefix.
 
@@ -73,24 +74,28 @@ For automated agent work, use the `codex/` prefix.
 
 ## Required Checks Before Pushing
 
-Run these checks before pushing changes:
-
 ```bash
 cd services/api
-gofmt -w .
-go test ./...
-go build ./cmd/api
+test -z "$(gofmt -l .)"
+go vet ./...
+DATABASE_URL_TEST=postgres://postgres:postgres@localhost:5432/app_test?sslmode=disable go test -race ./...
+go build ./cmd/api ./cmd/seed
 ```
 
 ```bash
 cd apps/mobile
-npx tsc --noEmit
+npm run typecheck
+npm run lint
+npm run format:check
+npm test
 ```
 
-If the change touches integrated flows, also run:
+If the change touches integrated flows, also run the end-to-end checks against a running API:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+```bash
+cd apps/mobile
+MOBILE_E2E_API_URL=http://localhost:18080 npm run e2e:smoke
+EXPO_PUBLIC_API_URL=http://localhost:18080 npm run build:web && npm run e2e:web
 ```
 
 ## Documentation Expectations

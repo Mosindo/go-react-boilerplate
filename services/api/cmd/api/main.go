@@ -115,6 +115,7 @@ func setupRouter(a *app) *gin.Engine {
 	r.Use(gin.Recovery())
 	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.CORS(a.allowedOrigins))
+	r.Use(middleware.BodyLimit(64<<10, 12<<20))
 	r.Use(middleware.RequestID())
 	r.Use(middleware.RequestStart())
 	r.Use(middleware.RequestMetrics())
@@ -129,6 +130,7 @@ func setupRouter(a *app) *gin.Engine {
 	// Abuse protection. Limits are generous for real use (likes are never
 	// artificially capped) but stop scripted abuse.
 	authLimit := ratelimit.Middleware(ratelimit.New(10, time.Minute), ratelimit.ByIP)
+	refreshLimit := ratelimit.Middleware(ratelimit.New(60, time.Minute), ratelimit.ByIP)
 	swipeLimit := ratelimit.Middleware(ratelimit.New(120, time.Minute), ratelimit.ByUser)
 	messageLimit := ratelimit.Middleware(ratelimit.New(60, time.Minute), ratelimit.ByUser)
 	uploadLimit := ratelimit.Middleware(ratelimit.New(30, 10*time.Minute), ratelimit.ByUser)
@@ -154,7 +156,7 @@ func setupRouter(a *app) *gin.Engine {
 	requireUser := middleware.RequireUser(a.jwtSecret, authService)
 
 	r.GET("/health", platformhandlers.NewHealthHandler(a.dbPool))
-	authfeature.RegisterRoutes(r, authfeature.NewHandler(authService), requireUser, authLimit)
+	authfeature.RegisterRoutes(r, authfeature.NewHandler(authService), requireUser, authLimit, refreshLimit)
 	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser)
 	photosfeature.RegisterRoutes(r, photosfeature.NewHandler(photosService), requireUser, uploadLimit)
 	matchingfeature.RegisterRoutes(r, matchingfeature.NewHandler(matchingService), requireUser, swipeLimit)
