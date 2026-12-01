@@ -1,12 +1,52 @@
 {
   "expo": {
-    "name": "Mobile",
-    "slug": "mobile",
+    "name": "Accord",
+    "slug": "accord",
+    "scheme": "accord",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "assetBundlePatterns": [
       "**/*"
+    ],
+    "ios": {
+      "bundleIdentifier": "app.accord.dating",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "app.accord.dating",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION"
+      ],
+      "blockedPermissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Accord a besoin d'accéder à vos photos pour que vous puissiez en ajouter à votre profil.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Accord utilise une position approximative pour vous présenter des personnes proches. Votre position exacte n'est jamais partagée.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isIosBackgroundLocationEnabled": false
+        }
+      ],
+      "expo-asset",
+      "expo-font"
     ]
   }
 }

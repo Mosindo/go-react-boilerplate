@@ -1,132 +1,156 @@
-/* eslint-disable no-console */
-const API_BASE_URL = process.env.MOBILE_E2E_API_URL || process.env.EXPO_PUBLIC_API_URL || "http://localhost:18080";
+/**
+ * API smoke test of the critical dating journey against a running API:
+ * register → profile → photo → discovery → like → match → chat → read →
+ * notifications → block → account deletion.
+ *
+ *   MOBILE_E2E_API_URL=http://localhost:18080 npm run e2e:smoke
+ */
+const { makePng, uniqueEmail } = require("../e2e/fixtures");
+
+const API = (process.env.MOBILE_E2E_API_URL || process.env.EXPO_PUBLIC_API_URL || "http://localhost:18080").replace(
+  /\/+$/,
+  ""
+);
 const PASSWORD = "Password123";
 
-function uniqueEmail(prefix) {
-  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 100000)}@boilerplate.test`;
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
 }
 
-async function request(path, init = {}) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init.headers || {})
-    }
+async function call(method, path, { token, body, form } = {}) {
+  const headers = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers,
+    body: form ?? (body !== undefined ? JSON.stringify(body) : undefined)
   });
-
+  const text = await res.text();
   let payload = null;
   try {
-    payload = await response.json();
+    payload = text ? JSON.parse(text) : null;
   } catch {
-    payload = null;
+    payload = text;
   }
-
-  return { status: response.status, ok: response.ok, payload };
+  return { status: res.status, payload };
 }
 
-function assert(condition, message) {
-  if (!condition) {
-    throw new Error(message);
-  }
-}
-
-async function register(email) {
-  const res = await request("/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ email, password: PASSWORD })
-  });
-  assert(res.status === 201, `register failed for ${email}: ${res.status} ${JSON.stringify(res.payload)}`);
+async function expectStatus(promise, status, label) {
+  const res = await promise;
+  assert(res.status === status, `${label}: expected ${status}, got ${res.status} ${JSON.stringify(res.payload)}`);
+  console.log(`  ✓ ${label}`);
   return res.payload;
 }
 
+async function member(name, gender, interestedIn, lat) {
+  const email = uniqueEmail(`smoke_${name.toLowerCase()}`);
+  const auth = await expectStatus(
+    call("POST", "/auth/register", { body: { email, password: PASSWORD } }),
+    201,
+    `register ${name}`
+  );
+  const token = auth.accessToken;
+  await expectStatus(
+    call("PUT", "/me/profile", {
+      token,
+      body: {
+        firstName: name,
+        birthdate: "1993-05-20",
+        gender,
+        bio: `Smoke ${name}`,
+        relationshipGoal: "long_term",
+        city: "",
+        interests: ["music", "travel"]
+      }
+    }),
+    200,
+    `profile ${name}`
+  );
+  await expectStatus(
+    call("PUT", "/me/location", { token, body: { latitude: lat, longitude: 5.37 } }),
+    204,
+    `location ${name}`
+  );
+  await expectStatus(
+    call("PUT", "/me/preferences", {
+      token,
+      body: { interestedIn, minAge: 18, maxAge: 99, maxDistanceKm: 50, discoverable: true, showDistance: true }
+    }),
+    200,
+    `preferences ${name}`
+  );
+  const form = new FormData();
+  form.append("photo", new Blob([makePng()], { type: "image/png" }), "photo.png");
+  await expectStatus(call("POST", "/me/photos", { token, form }), 201, `photo ${name}`);
+  return { email, token, id: auth.user.id };
+}
+
 async function main() {
-  console.log(`[e2e-smoke] API: ${API_BASE_URL}`);
+  console.log(`[e2e-smoke] API ${API}`);
+  await expectStatus(call("GET", "/health"), 200, "health");
 
-  const email1 = uniqueEmail("mobile_e2e_a");
-  const email2 = uniqueEmail("mobile_e2e_b");
+  const lat = 43.29 + Math.random() / 100;
+  const a = await member("Ana", "woman", ["man"], lat);
+  const b = await member("Bastien", "man", ["woman"], lat + 0.03);
 
-  const auth1 = await register(email1);
-  const auth2 = await register(email2);
-  assert(auth1?.token && auth2?.token, "expected tokens after register");
+  const discovery = await expectStatus(call("GET", "/discovery?limit=30", { token: a.token }), 200, "discovery");
+  assert(
+    discovery.profiles.some((p) => p.userId === b.id),
+    "Ana should discover Bastien"
+  );
+  assert(!JSON.stringify(discovery).includes("latitude"), "coordinates must never leak");
 
-  const login1 = await request("/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email: email1, password: PASSWORD })
-  });
-  assert(login1.status === 200, `login failed: ${login1.status} ${JSON.stringify(login1.payload)}`);
-  assert(login1.payload?.user?.id === auth1.user.id, "login user mismatch");
+  await expectStatus(
+    call("POST", "/swipes", { token: a.token, body: { targetUserId: b.id, action: "like" } }),
+    200,
+    "Ana likes Bastien"
+  );
+  const swipe = await expectStatus(
+    call("POST", "/swipes", { token: b.token, body: { targetUserId: a.id, action: "like" } }),
+    201,
+    "Bastien likes back → match"
+  );
+  assert(swipe.matched && swipe.match.conversationId, "expected a match");
+  const conv = swipe.match.conversationId;
 
-  const users = await request("/users", {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(users.status === 200, `users failed: ${users.status}`);
-  const seesUser2 = Array.isArray(users.payload?.users) && users.payload.users.some((u) => u.id === auth2.user.id);
-  assert(seesUser2, "users list should include second user");
+  await expectStatus(
+    call("POST", `/conversations/${conv}/messages`, { token: a.token, body: { content: "Salut Bastien !" } }),
+    201,
+    "Ana sends a message"
+  );
+  const page = await expectStatus(
+    call("GET", `/conversations/${conv}/messages`, { token: b.token }),
+    200,
+    "Bastien reads messages"
+  );
+  assert(page.messages.at(-1).content === "Salut Bastien !", "message must be delivered");
+  await expectStatus(call("POST", `/conversations/${conv}/read`, { token: b.token }), 200, "mark read");
 
-  const createPost = await request("/posts", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` },
-    body: JSON.stringify({ title: "Smoke post", body: "Validating the generic post feed." })
-  });
-  assert(createPost.status === 201, `create post failed: ${createPost.status}`);
+  const notifs = await expectStatus(call("GET", "/notifications", { token: a.token }), 200, "notifications");
+  assert(
+    notifs.notifications.some((n) => n.type === "match"),
+    "match notification expected"
+  );
 
-  const listPosts = await request("/posts", {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(listPosts.status === 200, `list posts failed: ${listPosts.status}`);
-  const seesNewPost =
-    Array.isArray(listPosts.payload?.posts) && listPosts.payload.posts.some((post) => post.id === createPost.payload?.id);
-  assert(seesNewPost, "posts list should include created post");
+  await expectStatus(call("POST", "/blocks", { token: b.token, body: { userId: a.id } }), 204, "Bastien blocks Ana");
+  await expectStatus(
+    call("GET", `/conversations/${conv}/messages`, { token: a.token }),
+    404,
+    "blocked conversation is closed"
+  );
 
-  const send = await request(`/chats/${auth2.user.id}/messages`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` },
-    body: JSON.stringify({ content: "hello from mobile e2e smoke" })
-  });
-  assert(send.status === 201, `send message failed: ${send.status}`);
-
-  const listMessages = await request(`/chats/${auth2.user.id}/messages`, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(listMessages.status === 200, `list messages failed: ${listMessages.status}`);
-  assert(Array.isArray(listMessages.payload?.messages) && listMessages.payload.messages.length > 0, "messages should not be empty");
-
-  const createNotification = await request("/notifications", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` },
-    body: JSON.stringify({
-      type: "system",
-      title: "Smoke notification",
-      body: "Validating the generic notification flow."
-    })
-  });
-  assert(createNotification.status === 201, `create notification failed: ${createNotification.status}`);
-
-  const listNotifications = await request("/notifications", {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(listNotifications.status === 200, `list notifications failed: ${listNotifications.status}`);
-  const seesNotification =
-    Array.isArray(listNotifications.payload?.notifications) &&
-    listNotifications.payload.notifications.some((item) => item.id === createNotification.payload?.id);
-  assert(seesNotification, "notifications list should include created notification");
-
-  const markRead = await request(`/notifications/${createNotification.payload.id}/read`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(markRead.status === 200, `mark notification read failed: ${markRead.status}`);
-  assert(markRead.payload?.isRead === true, "notification should be marked as read");
-
-  console.log("[e2e-smoke] PASS register/login/users/posts/chat/notifications");
+  for (const m of [a, b]) {
+    await expectStatus(
+      call("DELETE", "/me", { token: m.token, body: { password: PASSWORD } }),
+      204,
+      "account deletion"
+    );
+  }
+  console.log("[e2e-smoke] PASS");
 }
 
 main().catch((err) => {
-  console.error(`[e2e-smoke] FAIL ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`[e2e-smoke] FAIL: ${err.message}`);
   process.exit(1);
 });

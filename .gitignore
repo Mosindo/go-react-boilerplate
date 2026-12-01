@@ -57,3 +57,6 @@ apps/mobile/.e2e/
 # Uploaded media (local storage backend)
 services/api/data/
 data/uploads/
+
+# e2e artifacts
+apps/mobile/e2e/output/
