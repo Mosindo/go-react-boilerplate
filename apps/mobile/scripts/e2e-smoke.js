@@ -77,8 +77,7 @@ async function main() {
     headers: { Authorization: `Bearer ${auth1.token}` }
   });
   assert(listPosts.status === 200, `list posts failed: ${listPosts.status}`);
-  const seesNewPost =
-    Array.isArray(listPosts.payload?.posts) && listPosts.payload.posts.some((post) => post.id === createPost.payload?.id);
+  const seesNewPost = Array.isArray(listPosts.payload?.posts) && listPosts.payload.posts.some((post) => post.id === createPost.payload?.id);
   assert(seesNewPost, "posts list should include created post");
 
   const send = await request(`/chats/${auth2.user.id}/messages`, {

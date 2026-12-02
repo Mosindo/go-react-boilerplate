@@ -1,106 +1,55 @@
-import React, { useEffect } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { StatusBar } from "expo-status-bar";
-import { StyleSheet, View } from "react-native";
-import AuthScreen from "./src/screens/AuthScreen";
-import { AuthProvider, useAuth } from "./src/hooks/useAuth";
-import { BottomNavigation, SafeAreaLayout } from "./src/shared/layout";
-import { clearGlobalError, ErrorView, LoadingView, useGlobalFeedback } from "./src/shared/feedback";
-import { colors, spacing } from "./src/shared/ui";
+import React from "react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { RootNavigator } from "./src/navigation/RootNavigator";
+import { AuthProvider, useAuth } from "./src/state/AuthProvider";
+import { queryClient } from "./src/state/queryClient";
+import { RealtimeProvider } from "./src/state/RealtimeProvider";
+import { ThemeProvider, useTheme } from "./src/theme";
+import { Button, ErrorState, LoadingState, Screen, ToastHost } from "./src/ui";
 
-function AppShell() {
-  const { accessToken, isAuthenticated, isBooting, user } = useAuth();
-  const globalFeedback = useGlobalFeedback();
+function Shell() {
+  const { status, user, retryBoot, signOut } = useAuth();
+  const { scheme } = useTheme();
 
-  useEffect(() => {
-    if (!globalFeedback.error) {
-      return;
-    }
-
-    const timeoutId = setTimeout(() => {
-      clearGlobalError();
-    }, 5000);
-
-    return () => {
-      clearTimeout(timeoutId);
-    };
-  }, [globalFeedback.error]);
-
-  if (isBooting) {
-    return (
-      <SafeAreaLayout style={styles.bootContainer}>
-        <StatusBar style="dark" />
-        <LoadingView fullScreen label="Restoring session..." />
-      </SafeAreaLayout>
+  let content: React.ReactNode;
+  if (status === "booting") {
+    content = (
+      <Screen>
+        <LoadingState label="Lueur" />
+      </Screen>
     );
-  }
-
-  if (!isAuthenticated || !accessToken || !user) {
-    return (
-      <>
-        <StatusBar style="dark" />
-        <AuthScreen />
-      </>
+  } else if (status === "offline") {
+    content = (
+      <Screen>
+        <ErrorState title="Serveur injoignable" message="Impossible de restaurer votre session pour le moment." onAction={retryBoot} />
+        <Button label="Se déconnecter" variant="ghost" onPress={() => void signOut()} />
+      </Screen>
     );
+  } else {
+    content = <RootNavigator />;
   }
 
   return (
-    <>
-      <StatusBar style="dark" />
-      <BottomNavigation accessToken={accessToken} key={user.id} user={user} />
-      {globalFeedback.error ? (
-        <View pointerEvents="box-none" style={styles.bannerWrap}>
-          <ErrorView
-            actionLabel="Dismiss"
-            compact
-            message={globalFeedback.error}
-            onAction={clearGlobalError}
-            style={styles.banner}
-            title="Request issue"
-          />
-        </View>
-      ) : null}
-      {globalFeedback.loadingCount > 0 && !isBooting ? (
-        <View style={styles.overlay}>
-          <LoadingView label={globalFeedback.loadingLabel ?? "Working..."} style={styles.overlayCard} />
-        </View>
-      ) : null}
-    </>
+    <RealtimeProvider enabled={status === "signedIn" && Boolean(user?.onboardingComplete)} userId={user?.id ?? null}>
+      <StatusBar style={scheme === "dark" ? "light" : "dark"} />
+      {content}
+      <ToastHost />
+    </RealtimeProvider>
   );
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppShell />
-    </AuthProvider>
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>
+            <Shell />
+          </AuthProvider>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </SafeAreaProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  bootContainer: {
-    flex: 1,
-    backgroundColor: colors.background
-  },
-  bannerWrap: {
-    position: "absolute",
-    left: spacing.lg,
-    right: spacing.lg,
-    bottom: spacing.xxl
-  },
-  banner: {},
-  overlay: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: colors.overlay,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: spacing.xxl
-  },
-  overlayCard: {
-    width: "100%",
-    maxWidth: 320
-  }
-});
