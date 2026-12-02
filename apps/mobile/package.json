@@ -15,7 +15,6 @@
     "format:check": "prettier --check .",
     "test": "node --test \"src/**/*.test.ts\"",
     "build:web": "expo export --platform web",
-    "e2e:api": "node ./scripts/e2e-smoke.js",
     "e2e:web": "node ./e2e/web-flow.js"
   },
   "dependencies": {
@@ -46,6 +45,7 @@
     "babel-preset-expo": "~54.0.10",
     "eslint": "^9.39.5",
     "eslint-config-expo": "~10.0.0",
+    "playwright": "^1.63.0",
     "prettier": "^3.10.1",
     "typescript": "~5.9.2"
   },

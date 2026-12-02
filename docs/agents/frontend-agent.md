@@ -3,7 +3,7 @@
 ## Responsibility
 
 - Integrate React Query into the mobile frontend
-- Implement auth hooks such as `useAuth`, `useLogin`, `useRegister`, and `useCurrentUser`
+- Maintain session state (`state/AuthProvider.tsx`) and React Query hooks (`state/queries.ts`)
 - Connect hooks through the existing API client abstraction
 - Handle loading, error, and session state coherently
 
@@ -18,7 +18,7 @@
 
 - Modify files under `apps/mobile/**`
 - Add frontend dependencies only when clearly justified by this scope
-- Update frontend smoke coverage when needed for the new auth flow
+- Update the browser E2E journey (`e2e/web-flow.js`) when flows change
 
 ## Forbidden Actions
 

@@ -1,289 +1,245 @@
-# go-react-saas
+# Lueur
 
-`go-react-saas` is a reusable fullstack monorepo for building social networks, forums, SaaS products, marketplaces, and community apps with a shared Go API, PostgreSQL database, Docker-based infrastructure, and React / React Native clients.
+**Lueur** is a free, modern dating app: create an account, build a profile with photos and interests, discover people nearby, like or pass, match when the interest is mutual, chat in real time — with blocking, reporting and account deletion built in.
 
-## Project Overview
+It is **100 % free for its members**: no subscription, no paywall, no paid boosts, no artificial like limits, no ads. Even "who liked me" is free.
 
-This repository provides a production-minded starting point for fullstack products that need:
-- a typed mobile frontend
-- a modular Go API
-- explicit PostgreSQL persistence
-- session-based authentication with refresh-token rotation
-- multi-tenant SaaS foundations with organizations and subscriptions
-- containerized local development
-- predictable smoke and QA scripts
-
-The codebase is intentionally generic. Core modules can be composed and extended without assuming a single business vertical.
-
-The default Docker Compose project name is `go-react-saas`, which keeps generated container, network, and volume names stable across environments.
-
-## Stack Description
-
-### Backend
-- Go
-- Gin
-- PostgreSQL
-- `pgxpool`
-- JWT authentication with access tokens + refresh tokens
-- explicit SQL queries without an ORM
-
-### Frontend
-- React Native with Expo
-- React-compatible structure for additional clients
-- TypeScript
-- React Navigation
-- React Query for auth/session orchestration
-
-### Infrastructure
-- Docker
-- Docker Compose
-- GitHub Actions for QA automation
-
-## Monorepo Structure
-
-```text
-.
-├─ apps/
-│  └─ mobile/
-│     ├─ App.tsx
-│     ├─ babel.config.js
-│     ├─ e2e/
-│     ├─ scripts/
-│     └─ src/
-│        ├─ api/
-│        ├─ components/
-│        ├─ screens/
-│        ├─ store/
-│        ├─ theme/
-│        └─ utils/
-├─ docs/
-│  └─ ARCHITECTURE.md
-├─ infra/
-│  └─ docker-compose.yml
-├─ scripts/
-│  ├─ qa-lite.ps1
-│  ├─ smoke-all.ps1
-│  └─ smoke-api.ps1
-├─ services/
-│  └─ api/
-│     ├─ cmd/api/
-│     └─ internal/
-│        ├─ features/
-│        └─ platform/
-├─ AGENTS.md
-├─ CHANGELOG.md
-├─ CODE_OF_CONDUCT.md
-├─ CONTRIBUTING.md
-└─ README.md
+```
+apps/mobile      Expo / React Native app (iOS, Android, web) — TypeScript
+services/api     Go REST + WebSocket API — Gin, PostgreSQL (pgx), no ORM
+docker-compose   PostgreSQL + API for local development
 ```
 
-## Backend Architecture Overview
+---
 
-The API uses a feature-first structure with a small shared platform layer.
+## Features
 
-- `services/api/cmd/api/main.go` is the composition root
-- `services/api/internal/platform` contains cross-cutting concerns such as config, database setup, middleware, logging, and shared errors
-- `services/api/internal/features` contains domain modules such as `auth`, `users`, `chat`, `posts`, `comments`, `notifications`, `files`, and `billing`
+| Area | What members get |
+| --- | --- |
+| Account | Sign up (18+ confirmation), sign in, refresh-token sessions, password reset by e-mailed one-time code, password change, **permanent account deletion** |
+| Onboarding | 5 steps: first name / birthdate / gender → who they want to meet (genders, age range, distance) → bio, city, up to 10 interests → 1–6 photos → optional approximate location |
+| Profile | Edit everything later, photo manager (add, replace, set main, reorder, delete), pause visibility, hide distance |
+| Discovery | Swipe deck (gestures **and** buttons), full profile view with photo carousel, mutual preference filtering, never shows a profile twice |
+| Matching | Like / pass, a **match** only when both liked each other, "Likes" tab listing who liked you |
+| Chat | Conversations created on match, real-time messages over WebSocket, timestamps, read receipts, unread counters, local conversation delete, unmatch |
+| Safety | Block (everywhere, both ways), report (reason + details, also blocks), blocked-members list with unblock |
+| Notifications | In-app notification centre and real-time banners for new matches, tab-bar badges (unread messages, likes received, notifications) |
+| Privacy | Location is rounded to ~1 km **on the device** and again on the server; others only see a rounded distance; photo metadata (EXIF/GPS) is stripped |
+| UI | Original warm visual identity, automatic light/dark mode, loading / empty / error states, toasts, accessible controls, French copy |
 
-Each feature follows the same shape:
-- `handler.go`
-- `service.go`
-- `repository.go`
-- `model.go`
-- `routes.go`
+---
 
-This keeps routing, business logic, and SQL separated while making new modules easy to add.
+## Tech stack
 
-For a deeper breakdown, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **API**: Go 1.24, Gin, PostgreSQL 16, `pgxpool` (single shared pool), JWT HS256 access tokens + rotating refresh tokens, bcrypt, `gorilla/websocket`, `golang.org/x/image` (WebP decoding, high-quality resizing).
+- **App**: Expo SDK 54, React Native 0.81, React 19, TypeScript (strict), React Navigation 6, TanStack Query 5, `expo-image`, `expo-image-picker`, `expo-image-manipulator`, `expo-location`, `expo-secure-store`.
+- **Quality**: Go unit + integration tests against a real PostgreSQL, `node:test` unit tests, ESLint (`eslint-config-expo`), Prettier, Playwright browser E2E, GitHub Actions.
 
-## Frontend Architecture Overview
+---
 
-The mobile app is organized around generic product surfaces:
-- authentication
-- home feed
-- chat
-- notifications
-- profile
-- session restoration and refresh-token aware auth state
+## Architecture
 
-Within `apps/mobile/src`:
-- `api` contains REST clients
-- `hooks` contains React Query-powered auth/session hooks
-- `screens` contains route-level UI
-- `shared/ui` contains reusable UI primitives and tokens
-- `shared/layout` contains global layout and navigation shells
-- `shared/feedback` contains reusable loading, error, and empty states
-- `store` contains token/session persistence
-- `theme` contains shared design tokens
-- `utils` contains shared helpers
+### API (`services/api`)
 
-The current frontend shell is designed to be reused and extended rather than tied to a single product concept.
+```
+cmd/api/            HTTP server entry point (graceful shutdown)
+cmd/seed/           Demo data generator (refuses to run in production)
+internal/app/       Composition root: wires platform + features into one Gin engine
+internal/platform/  Shared, domain-agnostic concerns
+  config/           Environment loading & validation
+  db/               pgxpool, embedded tracked migrations (schema_migrations)
+  middleware/       Auth (JWT), CORS, security headers, request id/logs, rate limiting
+  httpx/            Error envelope, binding, UUID/limit/cursor helpers
+  apperr/           Business errors carrying their HTTP status/code
+  storage/          Photo storage (local disk; interface ready for S3 & co.)
+  media/            Signed, expiring photo URLs
+  realtime/         WebSocket hub + single-use connection tickets
+  mailer/           SMTP or development log mailer
+internal/features/  One folder per domain: handler.go → service.go → repository.go (+ model.go, routes.go)
+  auth  profiles  photos  discovery  matching  chat  safety  notifications  realtime
+```
 
-## How To Run Locally
+Rules: thin handlers, business rules in services, SQL only in repositories, one HTTP server, no ORM.
 
-## Prerequisites
+### App (`apps/mobile`)
 
-- Node.js 20+
-- npm
-- Go 1.23+ with toolchain support
-- Docker Desktop or Docker Engine
+```
+App.tsx                  Providers: safe area, theme, React Query, auth, realtime, toasts
+src/api/                 client.ts (the only place that calls fetch; auto refresh) + typed endpoints
+src/state/               AuthProvider, RealtimeProvider, React Query keys & hooks
+src/navigation/          Auth stack → onboarding → tabs (Découvrir, Likes, Messages, Profil) + modals
+src/features/            auth, onboarding, discover, likes, chat, profile, notifications, safety
+src/ui/                  Design-system components (Text, Button, TextField, Chip, Screen, states…)
+src/theme/               Palette (light/dark), spacing, radii, ThemeProvider
+src/lib/                 Pure validation & formatting helpers (+ unit tests)
+e2e/web-flow.js          Playwright end-to-end journey
+```
 
-## 1. Prepare environment
+More details and the data model: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-Copy .env.example to .env and provide a strong JWT_SECRET before starting the stack.
+---
 
-## 2. Start PostgreSQL and the API with Docker
+## Getting started
 
-PowerShell:
+### Prerequisites
 
-```powershell
-$env:JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-$env:APP_BASE_URL='http://localhost:18080'
+- Docker (with Compose) — or Go 1.24+ and PostgreSQL 16 to run the API natively
+- Node.js **22.18+** and npm
+- Expo Go on a phone, or an iOS simulator / Android emulator, or a browser
+
+### 1. Configure
+
+```bash
+cp .env.example .env
+# set a strong secret:
+echo "JWT_SECRET=$(openssl rand -base64 48)" >> .env
+```
+
+### 2. Start PostgreSQL + API
+
+```bash
 docker compose up --build -d
+curl http://localhost:18080/health        # {"status":"ok"}
 ```
 
-Bash:
+Migrations run automatically at API start (each one once, inside a transaction, recorded in `schema_migrations`).
+
+### 3. (Optional) Load demo profiles
 
 ```bash
-export JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-export APP_BASE_URL='http://localhost:18080'
-docker compose up --build -d
+docker compose exec api ./seed
+# to test matching alone, make every demo member like your account:
+docker compose exec api ./seed -like-email you@example.com
 ```
 
-The API is exposed on `http://localhost:18080`.
+Demo members are flagged `is_demo`, use `@demo.lueur.invalid` e-mails, have abstract artwork instead of photos, carry a visible **"Profil de démonstration"** badge, and are **never shown when `APP_ENV=production`** (the seed also refuses to run there). Re-running the seed replaces them. Their password is `Demo12345` (override with `-password` or `SEED_PASSWORD`).
 
-Optional Stripe billing variables:
-
-```powershell
-$env:STRIPE_SECRET_KEY='sk_test_...'
-$env:STRIPE_WEBHOOK_SECRET='whsec_...'
-$env:STRIPE_PRICE_ID='price_...'
-```
-
-Health check:
-
-```bash
-curl http://localhost:18080/health
-```
-
-## 3. Run the API directly
-
-PowerShell:
-
-```powershell
-cd services/api
-$env:DATABASE_URL='postgresql://app:app@localhost:5432/app?sslmode=disable'
-$env:JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-go run ./cmd/api
-```
-
-Bash:
-
-```bash
-cd services/api
-export DATABASE_URL='postgresql://app:app@localhost:5432/app?sslmode=disable'
-export JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-go run ./cmd/api
-```
-
-## 4. Start the mobile app
+### 4. Start the app
 
 ```bash
 cd apps/mobile
-npm install
-npm run start
+npm ci
+npm run start          # then press i / a / w, or scan the QR code with Expo Go
 ```
 
-Other launch targets:
+The app talks to `EXPO_PUBLIC_API_URL`. Defaults in development: `http://localhost:18080` (iOS simulator, web) and `http://10.0.2.2:18080` (Android emulator).
+**On a physical phone never use `localhost`**: run `npm run start:phone` (detects your LAN IP) or set `EXPO_PUBLIC_API_URL=http://<LAN_IP>:18080` (see `apps/mobile/.env.example`). For the web build, add its origin to `ALLOWED_ORIGINS`.
 
-```bash
-npm run android
-npm run ios
-npm run web
-```
+Password reset e-mails: without `SMTP_HOST`, the reset code is printed in the API logs in development (`docker compose logs api | grep mail_dev`).
 
-For physical devices, set:
-
-```bash
-EXPO_PUBLIC_API_URL=http://<LAN_IP>:18080
-```
-
-## 5. Run checks
-
-Backend:
+### Running the API without Docker
 
 ```bash
 cd services/api
-go test ./...
-go build ./cmd/api
+export DATABASE_URL='postgresql://lueur:lueur@localhost:5432/lueur?sslmode=disable'
+export JWT_SECRET="$(openssl rand -base64 48)"
+go run ./cmd/api            # API on :8080 (set PORT=18080 to match the app default)
+go run ./cmd/seed           # optional demo data
 ```
 
-Mobile:
+---
+
+## Environment variables
+
+### API
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `JWT_SECRET` | yes | — | HMAC key for access tokens (≥ 32 chars, placeholders rejected). Media URL signatures use a key derived from it. |
+| `DATABASE_URL` | yes | — | PostgreSQL connection string |
+| `APP_ENV` | no | `development` | `development`, `test` or `production` (hides demo profiles, release mode, no dev mail output) |
+| `PORT` | no | `8080` | Listen port |
+| `UPLOAD_DIR` | no | `./data/uploads` | Photo storage directory (a volume in Docker) |
+| `ALLOWED_ORIGINS` | no | empty | Comma-separated CORS origins for browsers (native apps don't need it) |
+| `TRUSTED_PROXIES` | no | empty | Proxies whose `X-Forwarded-For` is trusted for client IPs / rate limiting |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | for prod | — | Outgoing e-mail (password reset). `SMTP_FROM` required when `SMTP_HOST` is set |
+| `SEED_PASSWORD` | no | `Demo12345` | Password of demo accounts created by `cmd/seed` |
+
+Docker Compose additionally reads `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `API_HOST_PORT` (18080) and `POSTGRES_HOST_PORT` (5432).
+
+### App
+
+| Variable | Purpose |
+| --- | --- |
+| `EXPO_PUBLIC_API_URL` | Base URL of the API. Public by design: never put secrets in `EXPO_PUBLIC_*`. |
+
+---
+
+## Database
+
+PostgreSQL schema (see `services/api/internal/platform/db/migrations`):
+
+`users`, `sessions`, `password_reset_tokens`, `profiles`, `preferences`, `interests` (seeded catalogue), `user_interests`, `photos`, `swipes` (likes & passes), `matches`, `conversations`, `conversation_participants`, `messages`, `blocks`, `reports`, `notifications`, plus `schema_migrations`.
+
+Highlights: foreign keys with `ON DELETE CASCADE` (account deletion erases everything; reports are kept but anonymized with `SET NULL`), unique pairs (`swipes (from,to)`, ordered `matches (user_a < user_b)`), CHECK constraints on every enum/length/range, and indexes for every hot path (`users.email`, swipes received, messages per conversation, notifications per user, photos per user, discovery `(gender, birthdate)`…).
+
+To add a migration, create `NNNN_description.sql` in the migrations folder; it is embedded in the binary and applied once at next start.
+
+> Upgrading from the original `go-react-saas` boilerplate: the schema was rebuilt from scratch. The API refuses to start on a database that still holds the old, untracked schema; reset it with `docker compose down -v`.
+
+---
+
+## Tests & quality
 
 ```bash
+# API: formatting, static checks, unit + integration tests, build
+cd services/api
+gofmt -l .                      # must print nothing
+go vet ./...
+DATABASE_URL_TEST='postgresql://lueur:lueur@localhost:5432/lueur_test?sslmode=disable' go test ./...
+go build ./cmd/api ./cmd/seed
+```
+
+`DATABASE_URL_TEST` must point to a **disposable** database (it is truncated). Without it, integration tests are skipped and only unit tests run. The integration suite drives the real router over HTTP and WebSocket: auth lifecycle & refresh rotation, password reset & brute-force lock, profile/photo validation and ownership, discovery filtering, likes, matches (including **concurrent mutual likes → exactly one match**), chat permissions, pagination, read receipts, local delete, blocks, reports, unmatch, account deletion cascade and file cleanup, rate limiting, realtime tickets.
+
+```bash
+# App: formatting, lint, types, unit tests, web build
 cd apps/mobile
-npx tsc --noEmit
-npx expo export --platform android --output-dir .expo-audit
+npm run format:check
+npm run lint
+npm run typecheck
+npm test
+npm run build:web
 ```
 
-Repository-wide QA:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+```bash
+# Browser end-to-end: sign up → onboarding with photo upload → discovery → like →
+# like back → match → real-time chat both ways → read receipt → block → delete account.
+# Needs the API on an EMPTY database and a web build pointing to it.
+cd apps/mobile
+EXPO_PUBLIC_API_URL=http://localhost:18080 npm run build:web
+E2E_API_URL=http://localhost:18080 npm run e2e:web      # screenshots in e2e/artifacts/
 ```
 
-## Stripe Billing And MCP
+(The API must allow the test origin: `ALLOWED_ORIGINS=http://localhost:8081`.) CI (`.github/workflows/ci.yml`) runs all of the above plus a Docker Compose health check on every push.
 
-Backend billing is already wired for:
-- `POST /billing/checkout`
-- `GET /billing/subscription`
-- `POST /billing/webhook`
+---
 
-Required environment variables for a live Stripe flow:
-- `STRIPE_SECRET_KEY`
-- `STRIPE_WEBHOOK_SECRET`
-- `STRIPE_PRICE_ID`
-- `APP_BASE_URL`
+## Build & deployment
 
-`APP_BASE_URL` should be the public URL that Stripe redirects back to after checkout. In local Docker runs, `http://localhost:18080` is fine for backend verification. For device testing or hosted environments, use a reachable public or LAN URL instead.
+- **API**: `docker build services/api` produces a small Alpine image (non-root user, health check) containing `api` and `seed`. Run it with `APP_ENV=production`, a strong `JWT_SECRET`, `DATABASE_URL`, SMTP settings, a persistent volume for `UPLOAD_DIR`, behind a TLS-terminating reverse proxy (set `TRUSTED_PROXIES` to it). HSTS is sent automatically on HTTPS requests.
+- **Scaling notes**: the realtime hub and the rate limiter are in-process. With several API replicas, put a broker behind `realtime.Publisher` (e.g. Postgres `LISTEN/NOTIFY` or Redis pub/sub), rate-limit at the gateway, and move photos to object storage by implementing `storage.Store`.
+- **App**: build native binaries with EAS (`npx eas build`), setting `EXPO_PUBLIC_API_URL` to the public HTTPS API. `npm run build:web` exports a static web version to `dist/`.
 
-Codex MCP Stripe reference config is stored in [config.toml](.codex/config.toml). The shared Codex config on this machine now also includes:
+---
 
-```toml
-[mcp_servers.stripe]
-url = "https://mcp.stripe.com"
-```
+## Key technical decisions
 
-## How To Add New Features
+- **Kept and extended the existing foundations** (Go/Gin/pgx feature modules, Expo + React Query) rather than rewriting; removed what contradicts a free dating product (Stripe billing, multi-tenant organizations, posts/comments, user directory that exposed e-mails, metadata-only "files").
+- **Tracked migrations** with an advisory lock instead of re-running every SQL file at each boot.
+- **Matching is atomic**: swipe, reciprocal check, match, conversation and notifications are one transaction, serialized per pair with `pg_advisory_xact_lock` so simultaneous mutual likes cannot miss or duplicate a match.
+- **Eligibility vs. ranking**: every hard rule (mutual gender/age preferences, distance, visibility, photos, already swiped, blocks both ways) lives in one SQL query; ordering is a pluggable `discovery.Ranker` (activity, proximity, shared interests, reciprocity) so the recommendation algorithm can evolve independently.
+- **Chat authorization in SQL**: every chat query embeds the same access predicate (participant + active match + no block), so a member can never read or write someone else's conversation.
+- **Photos**: content sniffing (JPEG/PNG/WebP), dimension & decompression-bomb limits, EXIF orientation applied, resized to 1600 px and re-encoded to JPEG (strips GPS metadata, neutralizes polyglots), stored under random names, served only through **signed URLs that expire** — and only handed to viewers already authorized to see the profile.
+- **Location privacy**: rounded to ~1 km on the phone and on the server; only a rounded distance (and only if the member allows it) is ever returned.
+- **Realtime**: one WebSocket per device, authenticated with a single-use 60-second ticket (tokens never appear in URLs), events patch React Query caches; reconnect with backoff and catch-up refetch, plus polling fallback in an open chat.
+- **Report = report + block**, conversations close immediately; reports survive account deletion (anonymized) for moderation.
+- **Abuse protection without product limits**: generous per-IP/per-user rate limits on credentials, swipes, messages, uploads and reports.
+- **Web sessions are memory-only** (no refresh token in `localStorage`); native sessions use the OS keychain via `expo-secure-store`.
+- **No push notifications yet**: in-app realtime notifications and badges cover the experience without a third-party push service; Expo push can be added on top of `notification.created` events.
 
-Use the existing vertical-slice pattern and keep naming generic.
+---
 
-### Backend
-1. Add or update a migration in `services/api/internal/platform/db/migrations`.
-2. Create a new feature folder under `services/api/internal/features/<feature>`.
-3. Implement `model.go`, `repository.go`, `service.go`, `handler.go`, and `routes.go`.
-4. Keep SQL in repositories and HTTP concerns in handlers.
-5. Register the feature in `services/api/cmd/api/main.go`.
-6. Add tests before expanding the public API surface.
+## License & conduct
 
-Current SaaS-oriented backend foundations include:
-- organizations for tenant identity
-- sessions for refresh-token lifecycle
-- subscriptions for billing state
-- billing endpoints for Stripe checkout and webhook flows
-
-### Frontend
-1. Add API client functions in `apps/mobile/src/api`.
-2. Add or extend screens in `apps/mobile/src/screens`.
-3. Extract reusable UI into `apps/mobile/src/shared/ui`.
-4. Keep layout concerns in `shared/layout` and stateful feedback in `shared/feedback`.
-5. Keep tokens and storage concerns centralized in `theme` and `store`.
-6. Re-run TypeScript and smoke checks after changes.
-
-## Additional Documentation
-
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- [CHANGELOG.md](CHANGELOG.md)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
