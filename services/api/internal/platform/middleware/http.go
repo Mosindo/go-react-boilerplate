@@ -79,6 +79,9 @@ func RequestMetrics() gin.HandlerFunc {
 func RequestLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Next()
+		if gin.Mode() == gin.TestMode {
+			return
+		}
 
 		path := c.FullPath()
 		if path == "" {

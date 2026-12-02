@@ -2,229 +2,216 @@ package chat
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"strconv"
+	"time"
 
+	"example.com/api/internal/platform/httpx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var errRepoNotFound = errors.New("conversation not found")
+
 type Repository interface {
-	ListChats(ctx context.Context, organizationID, userID string) ([]ChatSummary, error)
-	ListChatsWithPagination(ctx context.Context, organizationID, userID string, limit, offset int) ([]ChatSummary, error)
-	ListMessages(ctx context.Context, userID, otherUserID string, limit int) ([]ChatMessage, error)
-	CreateMessage(ctx context.Context, userID, otherUserID, content string) (ChatMessage, error)
-	UserExists(ctx context.Context, organizationID, userID string) (bool, error)
+	ListConversations(ctx context.Context, userID string, cursor *httpx.Cursor, limit int, onlyID string) ([]storedConversation, error)
+	ListMessages(ctx context.Context, userID, conversationID string, before *httpx.Cursor, limit int) ([]Message, *time.Time, error)
+	CreateMessage(ctx context.Context, userID, conversationID, body string) (Message, string, error)
+	MarkRead(ctx context.Context, userID, conversationID string) (time.Time, string, error)
+	Hide(ctx context.Context, userID, conversationID string) error
 }
 
 type PGRepository struct {
-	dbPool *pgxpool.Pool
+	db *pgxpool.Pool
 }
 
-func NewPGRepository(dbPool *pgxpool.Pool) *PGRepository {
-	return &PGRepository{dbPool: dbPool}
+func NewPGRepository(db *pgxpool.Pool) *PGRepository {
+	return &PGRepository{db: db}
 }
 
-func (r *PGRepository) ListChats(ctx context.Context, organizationID, userID string) ([]ChatSummary, error) {
-	return r.ListChatsWithPagination(ctx, organizationID, userID, 100, 0)
-}
+// accessPredicate restricts a conversation alias "c" to participant $1 with an active
+// match and no block between the two members. Every chat query embeds it, so a member can
+// never read or write a conversation they do not belong to.
+const accessPredicate = `
+	EXISTS (SELECT 1 FROM conversation_participants me WHERE me.conversation_id = c.id AND me.user_id = $1)
+	AND EXISTS (SELECT 1 FROM matches m WHERE m.id = c.match_id AND m.ended_at IS NULL)
+	AND NOT EXISTS (
+		SELECT 1 FROM conversation_participants other
+		JOIN blocks b ON (b.blocker_user_id = $1 AND b.blocked_user_id = other.user_id)
+		              OR (b.blocker_user_id = other.user_id AND b.blocked_user_id = $1)
+		WHERE other.conversation_id = c.id AND other.user_id <> $1
+	)`
 
-func (r *PGRepository) ListChatsWithPagination(ctx context.Context, organizationID, userID string, limit, offset int) ([]ChatSummary, error) {
-	rows, err := r.dbPool.Query(ctx, `
-		SELECT
-			u.id,
-			u.email,
-			u.created_at,
-			lm.content,
-			lm.created_at
-		FROM conversations c
-		JOIN conversation_participants self_cp
-		  ON self_cp.conversation_id = c.id
-		 AND self_cp.user_id = $1
-		JOIN conversation_participants other_cp
-		  ON other_cp.conversation_id = c.id
-		 AND other_cp.user_id <> $1
-		JOIN users u
-		  ON u.id = other_cp.user_id
-		 AND u.organization_id = $2
+func (r *PGRepository) ListConversations(ctx context.Context, userID string, cursor *httpx.Cursor, limit int, onlyID string) ([]storedConversation, error) {
+	args := []any{userID, limit}
+	extra := ""
+	if cursor != nil {
+		args = append(args, cursor.At, cursor.ID)
+		extra += ` AND (COALESCE(c.last_message_at, c.created_at), c.id) < ($3, $4::uuid)`
+	}
+	if onlyID != "" {
+		args = append(args, onlyID)
+		extra += ` AND c.id = $` + strconv.Itoa(len(args)) + `::uuid`
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT c.id, c.match_id, m.created_at, peer.user_id,
+		       COALESCE(c.last_message_at, c.created_at) AS sort_at,
+		       lm.id, lm.sender_user_id, lm.body, lm.created_at,
+		       (SELECT count(*) FROM messages x
+		         WHERE x.conversation_id = c.id AND x.sender_user_id <> $1
+		           AND x.created_at > COALESCE(me.last_read_at, '-infinity')
+		           AND x.created_at > COALESCE(me.hidden_at, '-infinity'))::int,
+		       peer.last_read_at
+		FROM conversation_participants me
+		JOIN conversations c ON c.id = me.conversation_id
+		JOIN matches m ON m.id = c.match_id AND m.ended_at IS NULL
+		JOIN conversation_participants peer ON peer.conversation_id = c.id AND peer.user_id <> $1
 		LEFT JOIN LATERAL (
-			SELECT m.content, m.created_at
-			FROM messages m
-			WHERE m.conversation_id = c.id
-			ORDER BY m.created_at DESC, m.id DESC
-			LIMIT 1
-		) lm ON true
-		WHERE c.kind = 'direct'
-		ORDER BY COALESCE(lm.created_at, c.updated_at, c.created_at) DESC, u.id DESC
-		LIMIT $3 OFFSET $4
-	`, userID, organizationID, limit, offset)
+			SELECT id, sender_user_id, body, created_at FROM messages
+			WHERE conversation_id = c.id AND created_at > COALESCE(me.hidden_at, '-infinity')
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		) lm ON TRUE
+		WHERE me.user_id = $1
+		  AND (me.hidden_at IS NULL OR c.last_message_at > me.hidden_at)
+		  AND NOT EXISTS (
+			SELECT 1 FROM blocks b
+			WHERE (b.blocker_user_id = $1 AND b.blocked_user_id = peer.user_id)
+			   OR (b.blocker_user_id = peer.user_id AND b.blocked_user_id = $1)
+		  )
+		  `+extra+`
+		ORDER BY sort_at DESC, c.id DESC
+		LIMIT $2
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	chats := make([]ChatSummary, 0)
-	for rows.Next() {
-		var chat ChatSummary
-		var lastContent sql.NullString
-		var lastCreatedAt sql.NullTime
-		if err := rows.Scan(&chat.UserID, &chat.UserEmail, &chat.UserCreatedAt, &lastContent, &lastCreatedAt); err != nil {
-			return nil, err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedConversation, error) {
+		var s storedConversation
+		var lmID, lmSender, lmBody *string
+		var lmAt *time.Time
+		err := row.Scan(&s.ID, &s.MatchID, &s.MatchedAt, &s.PeerUserID, &s.SortAt,
+			&lmID, &lmSender, &lmBody, &lmAt, &s.UnreadCount, &s.PeerLastReadAt)
+		if err == nil && lmID != nil {
+			s.LastMessage = &Message{ID: *lmID, ConversationID: s.ID, SenderUserID: *lmSender, Body: *lmBody, CreatedAt: *lmAt}
 		}
-		if lastContent.Valid && lastCreatedAt.Valid {
-			chat.LastMessage = &ChatMessagePreview{
-				Content:   lastContent.String,
-				CreatedAt: lastCreatedAt.Time,
-			}
-		}
-		chats = append(chats, chat)
-	}
-	if rows.Err() != nil {
-		return nil, rows.Err()
-	}
-
-	return chats, nil
+		return s, err
+	})
 }
 
-func (r *PGRepository) ListMessages(ctx context.Context, userID, otherUserID string, limit int) ([]ChatMessage, error) {
-	conversationID, err := r.findDirectConversationID(ctx, userID, otherUserID)
-	if err != nil {
-		return nil, err
+func (r *PGRepository) ListMessages(ctx context.Context, userID, conversationID string, before *httpx.Cursor, limit int) ([]Message, *time.Time, error) {
+	var hiddenAt, peerReadAt *time.Time
+	err := r.db.QueryRow(ctx, `
+		SELECT me.hidden_at, peer.last_read_at
+		FROM conversations c
+		JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
+		JOIN conversation_participants peer ON peer.conversation_id = c.id AND peer.user_id <> $1
+		WHERE c.id = $2 AND `+accessPredicate, userID, conversationID).Scan(&hiddenAt, &peerReadAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, errRepoNotFound
 	}
-	if conversationID == "" {
-		return []ChatMessage{}, nil
+	if err != nil {
+		return nil, nil, err
 	}
 
-	rows, err := r.dbPool.Query(ctx, `
-		SELECT id, sender_user_id, recipient_user_id, content, created_at
+	args := []any{conversationID, limit, hiddenAt}
+	cursorClause := ""
+	if before != nil {
+		args = append(args, before.At, before.ID)
+		cursorClause = ` AND (created_at, id) < ($4, $5::uuid)`
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT id, conversation_id, sender_user_id, body, created_at
 		FROM messages
 		WHERE conversation_id = $1
-		ORDER BY created_at ASC, id ASC
+		  AND ($3::timestamptz IS NULL OR created_at > $3)`+cursorClause+`
+		ORDER BY created_at DESC, id DESC
 		LIMIT $2
-	`, conversationID, limit)
+	`, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer rows.Close()
-
-	messages := make([]ChatMessage, 0)
-	for rows.Next() {
-		var message ChatMessage
-		if err := rows.Scan(&message.ID, &message.SenderUserID, &message.RecipientUserID, &message.Content, &message.CreatedAt); err != nil {
-			return nil, err
-		}
-		messages = append(messages, message)
-	}
-	if rows.Err() != nil {
-		return nil, rows.Err()
-	}
-
-	return messages, nil
+	messages, err := pgx.CollectRows(rows, scanMessage)
+	return messages, peerReadAt, err
 }
 
-func (r *PGRepository) CreateMessage(ctx context.Context, userID, otherUserID, content string) (ChatMessage, error) {
-	tx, err := r.dbPool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return ChatMessage{}, err
-	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	conversationID, err := getOrCreateDirectConversation(ctx, tx, userID, otherUserID)
-	if err != nil {
-		return ChatMessage{}, err
-	}
-
-	var message ChatMessage
-	err = tx.QueryRow(ctx, `
-		INSERT INTO messages (conversation_id, sender_user_id, recipient_user_id, content)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, sender_user_id, recipient_user_id, content, created_at
-	`, conversationID, userID, otherUserID, content).Scan(
-		&message.ID,
-		&message.SenderUserID,
-		&message.RecipientUserID,
-		&message.Content,
-		&message.CreatedAt,
-	)
-	if err != nil {
-		return ChatMessage{}, err
-	}
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE conversations
-		SET updated_at = NOW()
-		WHERE id = $1
-	`, conversationID); err != nil {
-		return ChatMessage{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return ChatMessage{}, err
-	}
-	return message, nil
+func scanMessage(row pgx.CollectableRow) (Message, error) {
+	var m Message
+	err := row.Scan(&m.ID, &m.ConversationID, &m.SenderUserID, &m.Body, &m.CreatedAt)
+	return m, err
 }
 
-func (r *PGRepository) UserExists(ctx context.Context, organizationID, userID string) (bool, error) {
-	var exists bool
-	err := r.dbPool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM users
-			WHERE id = $1
-			  AND organization_id = $2
-		)
-	`, userID, organizationID).Scan(&exists)
-	if err != nil {
-		return false, err
-	}
-	return exists, nil
-}
-
-func (r *PGRepository) findDirectConversationID(ctx context.Context, userID, otherUserID string) (string, error) {
-	var conversationID string
-	err := r.dbPool.QueryRow(ctx, `
-		SELECT id
-		FROM conversations
-		WHERE direct_key = $1
-	`, directConversationKey(userID, otherUserID)).Scan(&conversationID)
-	if err != nil {
+// CreateMessage stores a message after re-checking access, bumps the conversation and
+// marks it read for the sender. It returns the recipient's user id.
+func (r *PGRepository) CreateMessage(ctx context.Context, userID, conversationID, body string) (Message, string, error) {
+	var msg Message
+	var peerID string
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT peer.user_id
+			FROM conversations c
+			JOIN conversation_participants peer ON peer.conversation_id = c.id AND peer.user_id <> $1
+			WHERE c.id = $2 AND `+accessPredicate, userID, conversationID).Scan(&peerID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			return errRepoNotFound
 		}
-		return "", err
-	}
-	return conversationID, nil
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			INSERT INTO messages (conversation_id, sender_user_id, body) VALUES ($1, $2, $3)
+			RETURNING id, conversation_id, sender_user_id, body, created_at
+		`, conversationID, userID, body)
+		if err != nil {
+			return err
+		}
+		msg, err = pgx.CollectExactlyOneRow(rows, scanMessage)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE conversations SET last_message_at = $2 WHERE id = $1`, conversationID, msg.CreatedAt); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE conversation_participants SET last_read_at = $3
+			WHERE conversation_id = $1 AND user_id = $2
+		`, conversationID, userID, msg.CreatedAt)
+		return err
+	})
+	return msg, peerID, err
 }
 
-func getOrCreateDirectConversation(ctx context.Context, tx pgx.Tx, userID, otherUserID string) (string, error) {
-	var conversationID string
-	err := tx.QueryRow(ctx, `
-		INSERT INTO conversations (kind, direct_key, created_by_user_id)
-		VALUES ('direct', $1, $2)
-		ON CONFLICT (direct_key)
-		DO UPDATE SET updated_at = NOW()
-		RETURNING id
-	`, directConversationKey(userID, otherUserID), userID).Scan(&conversationID)
+func (r *PGRepository) MarkRead(ctx context.Context, userID, conversationID string) (time.Time, string, error) {
+	var readAt time.Time
+	var peerID string
+	err := r.db.QueryRow(ctx, `
+		WITH target AS (
+			SELECT c.id, peer.user_id AS peer_id
+			FROM conversations c
+			JOIN conversation_participants peer ON peer.conversation_id = c.id AND peer.user_id <> $1
+			WHERE c.id = $2 AND `+accessPredicate+`
+		)
+		UPDATE conversation_participants cp
+		SET last_read_at = GREATEST(COALESCE(cp.last_read_at, '-infinity'), NOW())
+		FROM target
+		WHERE cp.conversation_id = target.id AND cp.user_id = $1
+		RETURNING cp.last_read_at, target.peer_id
+	`, userID, conversationID).Scan(&readAt, &peerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, "", errRepoNotFound
+	}
+	return readAt, peerID, err
+}
+
+func (r *PGRepository) Hide(ctx context.Context, userID, conversationID string) error {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE conversation_participants SET hidden_at = NOW(), last_read_at = NOW()
+		WHERE conversation_id = $2 AND user_id = $1
+	`, userID, conversationID)
 	if err != nil {
-		return "", err
+		return err
 	}
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO conversation_participants (conversation_id, user_id)
-		VALUES ($1, $2), ($1, $3)
-		ON CONFLICT (conversation_id, user_id) DO NOTHING
-	`, conversationID, userID, otherUserID); err != nil {
-		return "", err
+	if tag.RowsAffected() == 0 {
+		return errRepoNotFound
 	}
-
-	return conversationID, nil
-}
-
-func directConversationKey(userID, otherUserID string) string {
-	if userID < otherUserID {
-		return userID + ":" + otherUserID
-	}
-	return otherUserID + ":" + userID
+	return nil
 }
