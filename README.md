@@ -204,7 +204,8 @@ npm run build:web
 
 ```bash
 # Browser end-to-end: sign up → onboarding with photo upload → discovery → like →
-# like back → match → real-time chat both ways → read receipt → block → delete account.
+# like back → match → real-time chat both ways → read receipt → notifications →
+# profile & preferences edits → report → block → unblock → delete account.
 # Needs the API on an EMPTY database and a web build pointing to it.
 cd apps/mobile
 EXPO_PUBLIC_API_URL=http://localhost:18080 npm run build:web

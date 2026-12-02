@@ -3,7 +3,8 @@
  *
  *   sign up → onboarding (profile, preferences, interests, photo) → discovery → like →
  *   reciprocal like from "Likes" → match → real-time chat both ways → read receipt →
- *   block → account deletion.
+ *   notifications → profile & preferences edits → report from a profile → block →
+ *   unblock → account deletion.
  *
  * Prerequisites: an API reachable at E2E_API_URL backed by an EMPTY database (so the
  * discovery deck is deterministic), and `npm run build:web` built with the same
@@ -155,6 +156,15 @@ async function main() {
     photo: photoA,
     shots: true
   };
+  const chloe = {
+    name: "Chloé",
+    email: `chloe.${stamp}@e2e.lueur.test`,
+    birthdate: "21/01/1996",
+    gender: "Femme",
+    seeking: "Des hommes",
+    bio: "Théâtre et escalade.",
+    photo: photoA
+  };
   const bruno = {
     name: "Bruno",
     email: `bruno.${stamp}@e2e.lueur.test`,
@@ -170,6 +180,9 @@ async function main() {
     const a = await signUpAndOnboard(browser, alice);
     pages.push(["alice", a.page]);
     console.log("✓ Alice signed up and completed onboarding");
+    const c = await signUpAndOnboard(browser, chloe);
+    pages.push(["chloe", c.page]);
+    console.log("✓ Chloé signed up and completed onboarding");
     const b = await signUpAndOnboard(browser, bruno);
     pages.push(["bruno", b.page]);
     console.log("✓ Bruno signed up and completed onboarding");
@@ -212,7 +225,48 @@ async function main() {
     await shot(b.page, "11-chat-bruno");
     console.log("✓ Real-time chat works both ways, with read receipts");
 
+    // Alice checks her notifications, then edits her bio and her search criteria.
+    await byTestId(a.page, "chat-screen").locator('[aria-label="Retour"]').first().click();
+    await byTestId(a.page, "tab-discover").click();
+    await byTestId(a.page, "open-notifications").click();
+    await a.page.getByText("Nouveau match !").first().waitFor();
+    await shot(a.page, "12-notifications");
+    await byTestId(a.page, "notifications-screen").locator('[aria-label="Retour"]').first().click();
+    await byTestId(a.page, "tab-me").click();
+    await byTestId(a.page, "open-edit-profile").click();
+    await byTestId(a.page, "field-bio").fill("Randonnées, bons petits plats et théâtre.");
+    await byTestId(a.page, "edit-profile-save").click();
+    await byTestId(a.page, "me-screen").getByText("Randonnées, bons petits plats et théâtre.").waitFor();
+    await byTestId(a.page, "me-screen").getByText("Ce que je recherche").click();
+    await a.page.getByLabel("Augmenter Âge maximum").click();
+    await a.page.getByText("46 ans", { exact: true }).waitFor();
+    await a.page.getByText("Enregistrer", { exact: true }).last().click();
+    await a.page.getByText("Critères enregistrés.").waitFor();
+    await shot(a.page, "13-profile");
+    console.log("✓ Notifications, profile edit and preferences edit work");
+
+    // Bruno reports Chloé from her full profile: she leaves his deck.
+    await byTestId(b.page, "chat-screen").locator('[aria-label="Retour"]').first().click();
+    await byTestId(b.page, "tab-discover").click();
+    await byTestId(b.page, "discover-empty-action")
+      .click()
+      .catch(() => undefined);
+    await b.page.getByText("Chloé, ", { exact: false }).first().waitFor();
+    await byTestId(b.page, "card-open").click();
+    await byTestId(b.page, "detail-report").click();
+    await byTestId(b.page, "report-reason-fake_profile").click();
+    await shot(b.page, "14-report");
+    await byTestId(b.page, "report-submit").click();
+    await byTestId(b.page, "discover-empty").waitFor();
+    console.log("✓ Reporting from a profile blocks and removes it from discovery");
+
+    await byTestId(b.page, "tab-chats").click();
+    await byTestId(b.page, "conversation-Alice").click();
+    await inChat(b.page, "Dans le Vercors, et toi ?").waitFor();
+
     // Alice blocks Bruno: the conversation disappears for both.
+    await byTestId(a.page, "tab-chats").click();
+    await byTestId(a.page, "conversation-Bruno").click();
     await byTestId(a.page, "chat-menu").click();
     await byTestId(a.page, "chat-block").click();
     await byTestId(a.page, "confirm-accept").click();
@@ -224,10 +278,19 @@ async function main() {
     await b.page.getByText("Aucune conversation").first().waitFor();
     console.log("✓ Blocking closes the conversation on both sides");
 
-    // Alice deletes her account.
+    // Alice finds Bruno in her blocked list and unblocks him.
     await byTestId(a.page, "tab-me").click();
     await byTestId(a.page, "open-settings").click();
-    await shot(a.page, "12-settings");
+    await a.page.getByText("Membres bloqués", { exact: true }).click();
+    await a.page.getByText("Bruno", { exact: true }).waitFor();
+    await a.page.getByText("Débloquer", { exact: true }).click();
+    await a.page.getByText("Aucun membre bloqué").waitFor();
+    await a.page.locator('[aria-label="Retour"]').last().click();
+    console.log("✓ Blocked members can be reviewed and unblocked");
+
+    // Alice deletes her account.
+    await byTestId(a.page, "settings-screen").waitFor();
+    await shot(a.page, "15-settings");
     await byTestId(a.page, "settings-delete").click();
     await byTestId(a.page, "delete-password").fill(PASSWORD);
     await byTestId(a.page, "delete-confirm").click();

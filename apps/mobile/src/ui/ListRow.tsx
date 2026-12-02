@@ -1,9 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import React, { type ReactNode } from "react";
-import { Pressable, StyleSheet, Switch, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Switch, View, type SwitchProps } from "react-native";
 import { spacing, useTheme } from "../theme";
 import type { IconName } from "./IconButton";
 import { Text } from "./Text";
+
+// react-native-web paints the active thumb with its own default color unless told otherwise.
+const webSwitchProps: Partial<SwitchProps> = Platform.OS === "web" ? ({ activeThumbColor: "#FFFFFF" } as Partial<SwitchProps>) : {};
 
 type ListRowProps = {
   icon?: IconName;
@@ -21,16 +24,8 @@ export function ListRow({ icon, title, subtitle, onPress, danger, right, switchV
   const { colors } = useTheme();
   const tint = danger ? colors.danger : colors.text;
   const hasSwitch = typeof switchValue === "boolean" && onSwitch;
-  return (
-    <Pressable
-      accessibilityRole={hasSwitch ? "switch" : onPress ? "button" : undefined}
-      accessibilityState={hasSwitch ? { checked: switchValue } : undefined}
-      accessibilityLabel={title}
-      disabled={!onPress && !hasSwitch}
-      onPress={hasSwitch ? () => onSwitch(!switchValue) : onPress}
-      testID={testID}
-      style={({ pressed }) => [styles.row, pressed ? { backgroundColor: colors.surfaceAlt } : null]}
-    >
+  const content = (
+    <>
       {icon ? <Ionicons name={icon} size={22} color={tint} /> : null}
       <View style={styles.copy}>
         <Text weight="500" style={{ color: tint }}>
@@ -48,11 +43,35 @@ export function ListRow({ icon, title, subtitle, onPress, danger, right, switchV
           onValueChange={onSwitch}
           trackColor={{ true: colors.primary, false: colors.borderStrong }}
           thumbColor="#FFFFFF"
+          {...webSwitchProps}
           accessibilityLabel={title}
         />
       ) : (
         (right ?? (onPress ? <Ionicons name="chevron-forward" size={18} color={colors.textSubtle} /> : null))
       )}
+    </>
+  );
+
+  // A row without its own action stays a plain container so that controls passed in
+  // `right` (e.g. a button) remain interactive.
+  if (!onPress && !hasSwitch) {
+    return (
+      <View style={styles.row} testID={testID}>
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <Pressable
+      accessibilityRole={hasSwitch ? "switch" : "button"}
+      accessibilityState={hasSwitch ? { checked: switchValue } : undefined}
+      accessibilityLabel={title}
+      onPress={hasSwitch ? () => onSwitch(!switchValue) : onPress}
+      testID={testID}
+      style={({ pressed }) => [styles.row, pressed ? { backgroundColor: colors.surfaceAlt } : null]}
+    >
+      {content}
     </Pressable>
   );
 }
