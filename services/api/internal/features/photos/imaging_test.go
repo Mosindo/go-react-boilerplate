@@ -59,6 +59,9 @@ func TestProcessImageRejectsBadInput(t *testing.T) {
 func TestApplyOrientationSwapsDimensions(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 4, 2))
 	src.Set(0, 0, color.RGBA{255, 0, 0, 255})
+	if same := applyOrientation(src, 1); same != src {
+		t.Fatalf("orientation 1 must be a no-op")
+	}
 	rotated := applyOrientation(src, 6)
 	if rotated.Bounds().Dx() != 2 || rotated.Bounds().Dy() != 4 {
 		t.Fatalf("expected 2x4, got %v", rotated.Bounds())

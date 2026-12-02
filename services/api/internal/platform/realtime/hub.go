@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 )
@@ -27,7 +28,11 @@ const (
 	ticketTTL      = 60 * time.Second
 	clientBuffer   = 32
 	maxConnsByUser = 5
+	maxTicketsUser = 5
 )
+
+// ErrTooManyTickets is returned when a user requests tickets without using them.
+var ErrTooManyTickets = errors.New("too many outstanding realtime tickets")
 
 type Client struct {
 	userID string
@@ -72,10 +77,25 @@ func (h *Hub) IssueTicket(userID string) (string, time.Time, error) {
 	h.ticketsMu.Lock()
 	defer h.ticketsMu.Unlock()
 	now := h.now()
-	for k, t := range h.tickets {
-		if now.After(t.expiresAt) {
-			delete(h.tickets, k)
+	if len(h.tickets) > 1000 {
+		for k, t := range h.tickets {
+			if now.After(t.expiresAt) {
+				delete(h.tickets, k)
+			}
 		}
+	}
+	outstanding := 0
+	for k, t := range h.tickets {
+		if t.userID == userID {
+			if now.After(t.expiresAt) {
+				delete(h.tickets, k)
+				continue
+			}
+			outstanding++
+		}
+	}
+	if outstanding >= maxTicketsUser {
+		return "", time.Time{}, ErrTooManyTickets
 	}
 	h.tickets[value] = ticket{userID: userID, expiresAt: expiresAt}
 	return value, expiresAt, nil

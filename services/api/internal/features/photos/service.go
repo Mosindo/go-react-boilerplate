@@ -69,6 +69,8 @@ func (s *Service) Upload(ctx context.Context, userID string, raw []byte) (PhotoR
 	return s.view(photo), nil
 }
 
+// Replace swaps the picture in place. The photo gets a new id so previously issued signed
+// URLs can never serve the new picture.
 func (s *Service) Replace(ctx context.Context, userID, photoID string, raw []byte) (PhotoResponse, error) {
 	img, err := ProcessImage(raw)
 	if err != nil {

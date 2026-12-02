@@ -48,9 +48,9 @@ type Repository interface {
 	UpdatePassword(ctx context.Context, userID, passwordHash, keepSessionID string) error
 	ReplaceResetToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
 	GetActiveResetToken(ctx context.Context, userID string) (StoredResetToken, error)
-	IncrementResetAttempts(ctx context.Context, tokenID string) error
 	ConsumeResetToken(ctx context.Context, tokenID, userID, passwordHash string) error
 	DeleteUser(ctx context.Context, userID string) (photoKeys []string, err error)
+	ClaimResetAttempt(ctx context.Context, tokenID string) (bool, error)
 }
 
 type PGRepository struct {
@@ -195,11 +195,6 @@ func (r *PGRepository) GetActiveResetToken(ctx context.Context, userID string) (
 	return t, err
 }
 
-func (r *PGRepository) IncrementResetAttempts(ctx context.Context, tokenID string) error {
-	_, err := r.db.Exec(ctx, `UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = $1`, tokenID)
-	return err
-}
-
 func (r *PGRepository) ConsumeResetToken(ctx context.Context, tokenID, userID, passwordHash string) error {
 	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1 AND used_at IS NULL`, tokenID)
@@ -229,6 +224,10 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string,
 		}
 		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
+			return err
+		}
+		// Other members' "new match" notifications mention this member: remove them too.
+		if _, err := tx.Exec(ctx, `DELETE FROM notifications WHERE data->>'userId' = $1::text`, userID); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
@@ -263,4 +262,23 @@ func truncate(value string, max int) string {
 		return value
 	}
 	return value[:max]
+}
+
+// ClaimResetAttempt atomically consumes one of the limited verification attempts of a reset
+// token, so parallel guesses cannot exceed the limit.
+func (r *PGRepository) ClaimResetAttempt(ctx context.Context, tokenID string) (bool, error) {
+	tag, err := r.db.Exec(ctx, `UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = $1 AND attempts < 5 AND used_at IS NULL`, tokenID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// SessionActive is used by the auth middleware to reject revoked sessions.
+func (r *PGRepository) SessionActive(ctx context.Context, sessionID, userID string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM sessions WHERE id::text = $1 AND user_id::text = $2 AND revoked_at IS NULL AND expires_at > NOW())
+	`, sessionID, userID).Scan(&ok)
+	return ok, err
 }

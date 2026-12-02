@@ -109,7 +109,7 @@ func TestRoundCoordinatesAndDistance(t *testing.T) {
 			t.Errorf("expected invalid location for %v", c)
 		}
 	}
-	if DisplayDistance(0.2) != 1 || DisplayDistance(12.4) != 12 || DisplayDistance(12.6) != 13 {
+	if DisplayDistance(0.2) != 5 || DisplayDistance(5) != 5 || DisplayDistance(12.4) != 15 || DisplayDistance(50) != 50 || DisplayDistance(51) != 60 {
 		t.Fatalf("unexpected display distance rounding")
 	}
 }

@@ -114,12 +114,18 @@ func RoundCoordinates(lat, lng float64) (float64, float64, error) {
 	return math.Round(lat*100) / 100, math.Round(lng*100) / 100, nil
 }
 
-// DisplayDistance converts a raw distance into the coarse whole-kilometre value shown to users.
+// DisplayDistance converts a raw distance into the coarse value shown to users: "under
+// 5 km", then steps of 5 km up to 50 km and of 10 km beyond. Coarse steps on top of the
+// ~1 km location grid make trilateration of a member's position impractical.
 func DisplayDistance(km float64) int {
-	if km < 1 {
-		return 1
+	switch {
+	case km <= 5:
+		return 5
+	case km <= 50:
+		return int(math.Ceil(km/5) * 5)
+	default:
+		return int(math.Ceil(km/10) * 10)
 	}
-	return int(math.Round(km))
 }
 
 // AgeOn returns the age in completed years at the given day.

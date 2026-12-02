@@ -17,7 +17,7 @@ const (
 	MaxUploadBytes = 10 << 20 // raw upload limit
 	maxEdge        = 1600     // longest side after processing
 	maxSourceEdge  = 10000
-	maxSourcePix   = 50_000_000 // decompression-bomb guard
+	maxSourcePix   = 24_000_000 // decompression-bomb guard (a 16-bit 24 MP PNG decodes to ~190 MB)
 	jpegQuality    = 85
 )
 
@@ -29,6 +29,10 @@ var (
 )
 
 var allowedTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true}
+
+// decodeSlots bounds how many images are decoded at once, so parallel uploads cannot
+// exhaust the memory of the process.
+var decodeSlots = make(chan struct{}, 2)
 
 type ProcessedImage struct {
 	Data   []byte
@@ -59,14 +63,15 @@ func ProcessImage(raw []byte) (ProcessedImage, error) {
 	if cfg.Width < 200 || cfg.Height < 200 {
 		return ProcessedImage{}, ErrImageTooSmall
 	}
+	decodeSlots <- struct{}{}
+	defer func() { <-decodeSlots }()
+
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return ProcessedImage{}, ErrImageInvalid
 	}
-	if format == "jpeg" {
-		src = applyOrientation(src, jpegOrientation(raw))
-	}
 
+	// Downscale first, then fix the orientation on the small RGBA buffer.
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w > maxEdge || h > maxEdge {
@@ -80,6 +85,11 @@ func ProcessImage(raw []byte) (ProcessedImage, error) {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	src = nil
+	if format == "jpeg" {
+		dst = applyOrientation(dst, jpegOrientation(raw))
+	}
+	w, h = dst.Bounds().Dx(), dst.Bounds().Dy()
 
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: jpegQuality}); err != nil {
@@ -150,19 +160,18 @@ func tiffOrientation(tiff []byte) int {
 }
 
 // applyOrientation returns src transformed so that it displays upright.
-func applyOrientation(src image.Image, orientation int) image.Image {
+func applyOrientation(src *image.RGBA, orientation int) *image.RGBA {
 	if orientation <= 1 || orientation > 8 {
 		return src
 	}
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	swap := orientation >= 5
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	dw, dh := w, h
-	if swap {
+	if orientation >= 5 {
 		dw, dh = h, w
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	for y := 0; y < h; y++ {
+		row := src.Pix[y*src.Stride : y*src.Stride+w*4]
 		for x := 0; x < w; x++ {
 			var dx, dy int
 			switch orientation {
@@ -181,7 +190,8 @@ func applyOrientation(src image.Image, orientation int) image.Image {
 			case 8:
 				dx, dy = y, w-1-x
 			}
-			dst.Set(dx, dy, src.At(b.Min.X+x, b.Min.Y+y))
+			o := dy*dst.Stride + dx*4
+			copy(dst.Pix[o:o+4], row[x*4:x*4+4])
 		}
 	}
 	return dst

@@ -4,8 +4,8 @@ import { dayLabel, formatDistance, genderLabel, relativeTime } from "../format.t
 
 test("distance is approximate", () => {
   assert.equal(formatDistance(null), null);
-  assert.equal(formatDistance(1), "À moins de 1 km");
-  assert.equal(formatDistance(12), "À 12 km");
+  assert.equal(formatDistance(5), "À moins de 5 km");
+  assert.equal(formatDistance(15), "À environ 15 km");
 });
 
 test("relative time", () => {

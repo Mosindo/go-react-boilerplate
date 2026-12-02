@@ -33,13 +33,13 @@ func NewPGRepository(db *pgxpool.Pool) *PGRepository {
 // Swipe records a like/pass and, when a like is reciprocal, creates the match, its
 // conversation and both notifications in the same transaction.
 //
-// Concurrency: an advisory lock on the (ordered) pair serializes two members liking each
+// Concurrency: an advisory lock on the (ordered) pair (shared with blocks and unmatches) serializes two members liking each
 // other at the same instant, so the reciprocal like is always seen by exactly one of the
 // two transactions and the pair can never end up liked-both-ways without a match.
 func (r *PGRepository) Swipe(ctx context.Context, fromUserID, toUserID, action string) (*storedMatch, error) {
 	var result *storedMatch
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(LEAST($1::text, $2::text) || ':' || GREATEST($1::text, $2::text), 0))`, fromUserID, toUserID); err != nil {
+		if err := LockPair(ctx, tx, fromUserID, toUserID); err != nil {
 			return err
 		}
 
@@ -59,8 +59,14 @@ func (r *PGRepository) Swipe(ctx context.Context, fromUserID, toUserID, action s
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM profiles p
+				JOIN preferences tp ON tp.user_id = p.user_id
+				JOIN profiles me ON me.user_id = $1
 				WHERE p.user_id = $2 AND p.is_visible
 				  AND EXISTS (SELECT 1 FROM photos ph WHERE ph.user_id = p.user_id)
+				  -- The target's own preferences must accept the swiper (same rule as discovery),
+				  -- so a like sent by id cannot bypass them.
+				  AND me.gender = ANY(tp.interested_in)
+				  AND date_part('year', age(CURRENT_DATE, me.birthdate))::int BETWEEN tp.age_min AND tp.age_max
 				  AND NOT EXISTS (
 					SELECT 1 FROM blocks b
 					WHERE (b.blocker_user_id = $1 AND b.blocked_user_id = $2)
@@ -183,15 +189,47 @@ func (r *PGRepository) ReceivedLikes(ctx context.Context, userID string, cursor 
 
 func (r *PGRepository) EndMatch(ctx context.Context, userID, matchID string) (endedMatch, error) {
 	var e endedMatch
-	err := r.db.QueryRow(ctx, `
-		UPDATE matches m SET ended_at = NOW(), ended_by_user_id = $2
-		FROM conversations c
-		WHERE m.id = $1 AND c.match_id = m.id AND m.ended_at IS NULL
-		  AND ($2 = m.user_a_id OR $2 = m.user_b_id)
-		RETURNING m.id, c.id, CASE WHEN m.user_a_id = $2 THEN m.user_b_id ELSE m.user_a_id END
-	`, matchID, userID).Scan(&e.MatchID, &e.ConversationID, &e.PeerUserID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return endedMatch{}, errRepoNotFound
-	}
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT CASE WHEN user_a_id = $2 THEN user_b_id ELSE user_a_id END
+			FROM matches WHERE id = $1 AND ($2 = user_a_id OR $2 = user_b_id)
+		`, matchID, userID).Scan(&e.PeerUserID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errRepoNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := LockPair(ctx, tx, userID, e.PeerUserID); err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `
+			UPDATE matches m SET ended_at = NOW(), ended_by_user_id = $2
+			FROM conversations c
+			WHERE m.id = $1 AND c.match_id = m.id AND m.ended_at IS NULL
+			RETURNING m.id, c.id
+		`, matchID, userID).Scan(&e.MatchID, &e.ConversationID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errRepoNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return DeleteMatchNotifications(ctx, tx, e.MatchID)
+	})
 	return e, err
+}
+
+// LockPair serializes every write that concerns the same two members (swipe, match,
+// unmatch, block) for the duration of the transaction.
+func LockPair(ctx context.Context, tx pgx.Tx, a, b string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(LEAST($1::text, $2::text) || ':' || GREATEST($1::text, $2::text), 0))`, a, b)
+	return err
+}
+
+// DeleteMatchNotifications removes "new match" notifications once a match is over, so
+// they no longer show the other member's name.
+func DeleteMatchNotifications(ctx context.Context, tx pgx.Tx, matchID string) error {
+	_, err := tx.Exec(ctx, `DELETE FROM notifications WHERE type = 'match' AND data->>'matchId' = $1`, matchID)
+	return err
 }

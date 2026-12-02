@@ -31,7 +31,8 @@ export function PhotoGrid({ photos }: { photos: Photo[] }) {
           return [...photos, photo];
         }
         const photo = await photosApi.replace(action.id, uri);
-        return photos.map((p) => (p.id === photo.id ? photo : p));
+        // The server assigns a new id on replacement (old signed URLs stop working).
+        return photos.map((p) => (p.id === action.id ? photo : p));
       }
       if (action.kind === "main") {
         return photosApi.reorder([action.id, ...photos.filter((p) => p.id !== action.id).map((p) => p.id)]);

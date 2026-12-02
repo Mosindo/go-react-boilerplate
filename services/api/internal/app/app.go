@@ -33,6 +33,9 @@ type RateLimits struct {
 	Messages middleware.RateLimit // per user
 	Uploads  middleware.RateLimit // per user
 	Reports  middleware.RateLimit // per user
+	Location middleware.RateLimit // per user: location & preference changes (limits location probing)
+	Feed     middleware.RateLimit // per user: discovery requests
+	Tickets  middleware.RateLimit // per user: realtime connection tickets
 }
 
 func DefaultRateLimits() RateLimits {
@@ -42,6 +45,9 @@ func DefaultRateLimits() RateLimits {
 		Messages: middleware.RateLimit{Requests: 60, Window: time.Minute},
 		Uploads:  middleware.RateLimit{Requests: 30, Window: time.Hour},
 		Reports:  middleware.RateLimit{Requests: 20, Window: time.Hour},
+		Location: middleware.RateLimit{Requests: 20, Window: time.Hour},
+		Feed:     middleware.RateLimit{Requests: 60, Window: time.Minute},
+		Tickets:  middleware.RateLimit{Requests: 30, Window: time.Minute},
 	}
 }
 
@@ -55,6 +61,9 @@ type Options struct {
 	TrustedProxies []string
 	IncludeDemo    bool
 	RateLimits     RateLimits
+	// SessionCacheTTL bounds how long a revoked session may still be accepted (0 = check
+	// the database on every request).
+	SessionCacheTTL time.Duration
 }
 
 func NewRouter(opts Options) (*gin.Engine, error) {
@@ -76,7 +85,8 @@ func NewRouter(opts Options) (*gin.Engine, error) {
 		hub = realtime.NewHub()
 	}
 	signer := media.NewSigner(opts.JWTSecret)
-	requireUser := middleware.RequireUser(opts.JWTSecret)
+	authRepo := authfeature.NewPGRepository(opts.DB)
+	requireUser := middleware.RequireUser(opts.JWTSecret, middleware.NewSessionCache(authRepo.SessionActive, opts.SessionCacheTTL))
 	limit := func(name string, l middleware.RateLimit) gin.HandlerFunc {
 		return middleware.NewRateLimiter(name, l).Middleware()
 	}
@@ -89,15 +99,15 @@ func NewRouter(opts Options) (*gin.Engine, error) {
 	})
 
 	authfeature.RegisterRoutes(r,
-		authfeature.NewHandler(authfeature.NewService(authfeature.NewPGRepository(opts.DB), opts.JWTSecret, opts.Mailer, opts.Store, hub)),
+		authfeature.NewHandler(authfeature.NewService(authRepo, opts.JWTSecret, opts.Mailer, opts.Store, hub)),
 		requireUser, limit("auth", opts.RateLimits.Auth))
-	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser)
+	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser, limit("location", opts.RateLimits.Location))
 	photosfeature.RegisterRoutes(r,
 		photosfeature.NewHandler(photosfeature.NewService(photosfeature.NewPGRepository(opts.DB), opts.Store, signer)),
 		requireUser, limit("uploads", opts.RateLimits.Uploads))
 	discoveryfeature.RegisterRoutes(r,
 		discoveryfeature.NewHandler(discoveryfeature.NewService(discoveryfeature.NewPGRepository(opts.DB), profilesService, discoveryfeature.DefaultRanker{}, opts.IncludeDemo)),
-		requireUser)
+		requireUser, limit("feed", opts.RateLimits.Feed))
 	matchingfeature.RegisterRoutes(r,
 		matchingfeature.NewHandler(matchingfeature.NewService(matchingfeature.NewPGRepository(opts.DB), profilesService, hub)),
 		requireUser, limit("swipes", opts.RateLimits.Swipes))
@@ -110,7 +120,7 @@ func NewRouter(opts Options) (*gin.Engine, error) {
 	notificationsfeature.RegisterRoutes(r,
 		notificationsfeature.NewHandler(notificationsfeature.NewService(notificationsfeature.NewPGRepository(opts.DB))),
 		requireUser)
-	realtimefeature.RegisterRoutes(r, realtimefeature.NewHandler(realtimefeature.NewService(hub)), requireUser)
+	realtimefeature.RegisterRoutes(r, realtimefeature.NewHandler(realtimefeature.NewService(hub)), requireUser, limit("tickets", opts.RateLimits.Tickets))
 
 	return r, nil
 }

@@ -146,6 +146,14 @@ func (r *PGRepository) CreateMessage(ctx context.Context, userID, conversationID
 	var msg Message
 	var peerID string
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		// Lock the match row: an unmatch/block (which updates it) cannot interleave, and the
+		// access check below then sees its committed result.
+		if _, err := tx.Exec(ctx, `
+			SELECT 1 FROM conversations c JOIN matches m ON m.id = c.match_id
+			WHERE c.id = $1 FOR SHARE OF m
+		`, conversationID); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, `
 			SELECT peer.user_id
 			FROM conversations c

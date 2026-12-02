@@ -98,7 +98,7 @@ func (r *PGRepository) Replace(ctx context.Context, userID, photoID, storageKey 
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			UPDATE photos SET storage_key = $3, size_bytes = $4, width = $5, height = $6, created_at = NOW()
+			UPDATE photos SET id = gen_random_uuid(), storage_key = $3, size_bytes = $4, width = $5, height = $6, created_at = NOW()
 			WHERE id = $1 AND user_id = $2
 			RETURNING id, user_id, storage_key, position, width, height, created_at
 		`, photoID, userID, storageKey, sizeBytes, width, height)

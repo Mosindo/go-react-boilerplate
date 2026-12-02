@@ -70,7 +70,7 @@ reports (reporter/reported SET NULL on deletion), notifications (per user)
 
 ### Security summary
 
-JWT HS256 only (method + alg checked, `exp` and `iat` required), bcrypt passwords (8–72 bytes, letter + digit), constant-time login for unknown e-mails, hashed refresh tokens and reset codes, refresh rotation guarded by the current hash, security headers + HSTS on HTTPS, strict CORS allow-list, configurable trusted proxies, rate limits, request size limits, server-side validation of every input, authorization in SQL predicates, uploads validated by content and re-encoded, signed media URLs, approximate location only, logs redact tokens/passwords.
+JWT HS256 only (method + alg checked, `exp` and `iat` required) plus a session check (revoked sessions rejected within 15 s; sockets closed on password change/reset), bcrypt passwords (8–72 bytes, letter + digit), constant-time login for unknown e-mails, hashed refresh tokens and reset codes, refresh rotation guarded by the current hash, security headers + HSTS on HTTPS, strict CORS allow-list, configurable trusted proxies, rate limits (credentials, swipes, messages, uploads, reports, location/preference changes, discovery, realtime tickets), bounded concurrent image decoding, pair-level advisory locks shared by swipe/unmatch/block, coarse distances (under 5 km, then 5/10 km steps), request size limits, server-side validation of every input, authorization in SQL predicates, uploads validated by content and re-encoded, signed media URLs, approximate location only, logs redact tokens/passwords.
 
 ## Frontend
 

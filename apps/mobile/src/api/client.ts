@@ -121,7 +121,8 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   try {
     return await send<T>(path, options);
   } catch (error) {
-    const canRetry = options.auth !== false && error instanceof ApiError && error.status === 401 && error.code === "invalid_token";
+    const canRetry =
+      options.auth !== false && error instanceof ApiError && error.status === 401 && (error.code === "invalid_token" || error.code === "session_revoked");
     if (canRetry && currentTokens()?.refreshToken && (await refreshSession())) {
       return send<T>(path, options);
     }

@@ -32,12 +32,11 @@ var (
 )
 
 const (
-	accessTokenTTL   = 15 * time.Minute
-	refreshTokenTTL  = 30 * 24 * time.Hour
-	resetCodeTTL     = 30 * time.Minute
-	maxResetAttempts = 5
-	resetAlphabet    = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	resetCodeLength  = 8
+	accessTokenTTL  = 15 * time.Minute
+	refreshTokenTTL = 30 * 24 * time.Hour
+	resetCodeTTL    = 30 * time.Minute
+	resetAlphabet   = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	resetCodeLength = 8
 )
 
 // dummyHash keeps login timing similar whether or not the e-mail exists.
@@ -207,14 +206,15 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		}
 		return err
 	}
-	if token.Attempts >= maxResetAttempts {
+	claimed, err := s.repo.ClaimResetAttempt(ctx, token.ID)
+	if err != nil {
+		return err
+	}
+	if !claimed {
 		return ErrInvalidResetCode
 	}
 	candidate := hashResetCode(stored.ID, NormalizeResetCode(code))
 	if subtle.ConstantTimeCompare([]byte(candidate), []byte(token.TokenHash)) != 1 {
-		if err := s.repo.IncrementResetAttempts(ctx, token.ID); err != nil {
-			return err
-		}
 		return ErrInvalidResetCode
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
@@ -227,6 +227,7 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		}
 		return err
 	}
+	s.realtime.Disconnect(stored.ID) // live sockets of revoked sessions must not keep receiving events
 	return nil
 }
 
@@ -248,7 +249,12 @@ func (s *Service) ChangePassword(ctx context.Context, userID, sessionID, current
 	if err != nil {
 		return err
 	}
-	return s.repo.UpdatePassword(ctx, userID, string(hash), sessionID)
+	if err := s.repo.UpdatePassword(ctx, userID, string(hash), sessionID); err != nil {
+		return err
+	}
+	// Other devices' sockets are closed; the current device reconnects with a new ticket.
+	s.realtime.Disconnect(userID)
+	return nil
 }
 
 // DeleteAccount permanently erases the account after re-checking the password.

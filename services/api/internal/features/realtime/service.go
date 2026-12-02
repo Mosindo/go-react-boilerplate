@@ -2,6 +2,8 @@
 package realtime
 
 import (
+	"errors"
+	"net/http"
 	"time"
 
 	"example.com/api/internal/platform/apperr"
@@ -20,6 +22,9 @@ func NewService(hub *rt.Hub) *Service {
 
 func (s *Service) IssueTicket(userID string) (TicketResponse, error) {
 	ticket, expiresAt, err := s.hub.IssueTicket(userID)
+	if errors.Is(err, rt.ErrTooManyTickets) {
+		return TicketResponse{}, apperr.New(http.StatusTooManyRequests, "rate_limited", "Trop de connexions en attente. Réessayez dans une minute.")
+	}
 	if err != nil {
 		return TicketResponse{}, err
 	}

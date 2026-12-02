@@ -88,12 +88,21 @@ func TestAuthLifecycle(t *testing.T) {
 	}
 	env.expect(env.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": login.RefreshToken}), 401)
 
+	env.expect(env.do("GET", "/me", refreshed.AccessToken, nil), 200)
 	env.expect(env.do("POST", "/auth/logout", "", map[string]string{"refreshToken": refreshed.RefreshToken}), 204)
 	env.expect(env.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": refreshed.RefreshToken}), 401)
+	// The access token of a revoked session stops working immediately.
+	if r := env.do("GET", "/me", refreshed.AccessToken, nil); r.Status != 401 || !strings.Contains(string(r.Body), "session_revoked") {
+		t.Fatalf("revoked session must be rejected, got %d %s", r.Status, r.Body)
+	}
 
 	// Password change revokes other sessions.
 	env.expect(env.do("POST", "/me/password", reg.AccessToken, map[string]string{"currentPassword": "nope", "newPassword": "Nouveau123"}), 403)
+	var other authPayload
+	env.expect(env.do("POST", "/auth/login", "", map[string]string{"email": "mixed.case@lueur.test", "password": "Motdepasse1"}), 200).decode(t, &other)
 	env.expect(env.do("POST", "/me/password", reg.AccessToken, map[string]string{"currentPassword": "Motdepasse1", "newPassword": "Nouveau123"}), 204)
+	env.expect(env.do("GET", "/me", other.AccessToken, nil), 401) // other devices are signed out
+	env.expect(env.do("GET", "/me", reg.AccessToken, nil), 200)   // the current one is kept
 	env.expect(env.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": reg.RefreshToken}), 200)
 	env.expect(env.do("POST", "/auth/login", "", map[string]string{"email": "mixed.case@lueur.test", "password": "Nouveau123"}), 200)
 }
@@ -211,7 +220,15 @@ func TestProfileAndPhotos(t *testing.T) {
 	env.expect(env.do("GET", strings.Replace(ordered.Photos[0].URL, "sig=", "sig=x", 1), "", nil), 403)
 	env.expect(env.do("GET", "/media/photos/"+ordered.Photos[0].ID, "", nil), 403)
 
-	env.expect(env.upload("PUT", "/me/photos/"+ordered.Photos[0].ID, m.Token, testImage(t, 200)), 200)
+	var replaced struct {
+		ID string `json:"id"`
+	}
+	env.expect(env.upload("PUT", "/me/photos/"+ordered.Photos[0].ID, m.Token, testImage(t, 200)), 200).decode(t, &replaced)
+	if replaced.ID == ordered.Photos[0].ID {
+		t.Fatalf("a replaced photo must get a new id")
+	}
+	env.expect(env.do("GET", ordered.Photos[0].URL, "", nil), 404) // old signed URL is dead
+	env.expect(env.do("GET", "/me/photos", m.Token, nil), 200).decode(t, &ordered)
 	env.expect(env.do("DELETE", "/me/photos/"+ordered.Photos[1].ID, m.Token, nil), 204)
 	env.expect(env.do("GET", "/me/photos", m.Token, nil), 200).decode(t, &ordered)
 	for i, p := range ordered.Photos {
@@ -266,6 +283,8 @@ func TestDiscoveryMatchChatFlow(t *testing.T) {
 	env.expect(env.do("POST", "/swipes", a.Token, map[string]string{"targetUserId": b.ID, "action": "superlike"}), 400)
 	env.expect(env.do("POST", "/swipes", incomplete.Token, map[string]string{"targetUserId": b.ID, "action": "like"}), 409)
 	env.expect(env.do("POST", "/swipes", a.Token, map[string]string{"targetUserId": incomplete.ID, "action": "like"}), 404)
+	// Chloé only wants to meet women: Bruno cannot like her by id, bypassing her preferences.
+	env.expect(env.do("POST", "/swipes", b.Token, map[string]string{"targetUserId": c.ID, "action": "like"}), 404)
 
 	var swipe struct {
 		Matched bool `json:"matched"`
@@ -457,6 +476,13 @@ func TestReportBlocksAndUnmatch(t *testing.T) {
 	env.expect(env.do("POST", "/swipes", b.Token, map[string]string{"targetUserId": a.ID, "action": "like"}), 200).decode(t, &swipe)
 	env.expect(env.do("DELETE", "/matches/"+swipe.Match.MatchID, b2.Token, nil), 404)
 	env.expect(env.do("DELETE", "/matches/"+swipe.Match.MatchID, a.Token, nil), 204)
+	var notifs struct {
+		Notifications []any `json:"notifications"`
+	}
+	env.expect(env.do("GET", "/notifications", b.Token, nil), 200).decode(t, &notifs)
+	if len(notifs.Notifications) != 0 {
+		t.Fatalf("match notifications must be removed after an unmatch: %+v", notifs)
+	}
 	env.expect(env.do("DELETE", "/matches/"+swipe.Match.MatchID, a.Token, nil), 404)
 	env.expect(env.do("GET", "/conversations/"+swipe.Match.ConversationID+"/messages", b.Token, nil), 404)
 }

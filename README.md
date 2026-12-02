@@ -24,7 +24,7 @@ docker-compose   PostgreSQL + API for local development
 | Chat | Conversations created on match, real-time messages over WebSocket, timestamps, read receipts, unread counters, local conversation delete, unmatch |
 | Safety | Block (everywhere, both ways), report (reason + details, also blocks), blocked-members list with unblock |
 | Notifications | In-app notification centre and real-time banners for new matches, tab-bar badges (unread messages, likes received, notifications) |
-| Privacy | Location is rounded to ~1 km **on the device** and again on the server; others only see a rounded distance; photo metadata (EXIF/GPS) is stripped |
+| Privacy | Location is rounded to ~1 km **on the device** and again on the server; others only see a coarse distance ("under 5 km", then 5/10 km steps); photo metadata (EXIF/GPS) is stripped |
 | UI | Original warm visual identity, automatic light/dark mode, loading / empty / error states, toasts, accessible controls, French copy |
 
 ---
@@ -235,7 +235,7 @@ E2E_API_URL=http://localhost:18080 npm run e2e:web      # screenshots in e2e/art
 - **Location privacy**: rounded to ~1 km on the phone and on the server; only a rounded distance (and only if the member allows it) is ever returned.
 - **Realtime**: one WebSocket per device, authenticated with a single-use 60-second ticket (tokens never appear in URLs), events patch React Query caches; reconnect with backoff and catch-up refetch, plus polling fallback in an open chat.
 - **Report = report + block**, conversations close immediately; reports survive account deletion (anonymized) for moderation.
-- **Abuse protection without product limits**: generous per-IP/per-user rate limits on credentials, swipes, messages, uploads and reports.
+- **Abuse protection without product limits**: generous per-IP/per-user rate limits on credentials, swipes, messages, uploads, reports, location/preference changes, discovery and realtime tickets; access tokens are also checked against their session, so logout, password change/reset and deletion revoke access within seconds.
 - **Web sessions are memory-only** (no refresh token in `localStorage`); native sessions use the OS keychain via `expo-secure-store`.
 - **No push notifications yet**: in-app realtime notifications and badges cover the experience without a third-party push service; Expo push can be added on top of `notification.created` events.
 

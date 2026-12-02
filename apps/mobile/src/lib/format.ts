@@ -14,7 +14,8 @@ export function genderLabel(value: GenderValue): string {
 
 export function formatDistance(km: number | null | undefined): string | null {
   if (km === null || km === undefined) return null;
-  return km <= 1 ? "À moins de 1 km" : `À ${km} km`;
+  // The API already returns coarse values (5 km steps, then 10 km).
+  return km <= 5 ? "À moins de 5 km" : `À environ ${km} km`;
 }
 
 function sameDay(a: Date, b: Date): boolean {

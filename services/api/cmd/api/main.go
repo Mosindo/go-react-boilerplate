@@ -52,14 +52,15 @@ func main() {
 	}
 
 	router, err := app.NewRouter(app.Options{
-		DB:             pool,
-		JWTSecret:      []byte(cfg.JWTSecret),
-		Store:          store,
-		Mailer:         m,
-		AllowedOrigins: cfg.AllowedOrigins,
-		TrustedProxies: cfg.TrustedProxies,
-		IncludeDemo:    !cfg.IsProduction(),
-		RateLimits:     app.DefaultRateLimits(),
+		DB:              pool,
+		JWTSecret:       []byte(cfg.JWTSecret),
+		Store:           store,
+		Mailer:          m,
+		AllowedOrigins:  cfg.AllowedOrigins,
+		TrustedProxies:  cfg.TrustedProxies,
+		IncludeDemo:     !cfg.IsProduction(),
+		RateLimits:      app.DefaultRateLimits(),
+		SessionCacheTTL: 15 * time.Second,
 	})
 	if err != nil {
 		log.Fatal(err)

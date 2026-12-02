@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"example.com/api/internal/features/matching"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -44,6 +46,10 @@ func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (*ende
 	if !exists {
 		return nil, errRepoUserNotFound
 	}
+	// Same pair lock as swipes: a concurrent reciprocal like cannot create a match after the block.
+	if err := matching.LockPair(ctx, tx, blockerID, blockedID); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO blocks (blocker_user_id, blocked_user_id) VALUES ($1, $2)
 		ON CONFLICT DO NOTHING
@@ -62,6 +68,9 @@ func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (*ende
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := matching.DeleteMatchNotifications(ctx, tx, e.MatchID); err != nil {
 		return nil, err
 	}
 	return &e, nil
