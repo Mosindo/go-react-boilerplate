@@ -48,7 +48,7 @@ func TestValidateEmail(t *testing.T) {
 			t.Errorf("%q should be valid", ok)
 		}
 	}
-	for _, bad := range []string{"", "alice", "alice@", "@example.com", "alice@localhost", "Alice <alice@example.com>", "a b@example.com"} {
+	for _, bad := range []string{"", "alice", "alice@", "@example.com", "alice@localhost", "Alice <alice@example.com>", "a b@example.com", "élodie@example.com"} {
 		if err := ValidateEmail(bad); err == nil {
 			t.Errorf("%q should be invalid", bad)
 		}

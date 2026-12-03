@@ -1,6 +1,6 @@
-import React, { useRef, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { Modal, StyleSheet, View } from "react-native";
-import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "../../api/client";
 import { discoveryApi, notificationsApi } from "../../api/endpoints";
@@ -22,7 +22,17 @@ export default function DiscoverScreen() {
   const me = useMe().data;
   const connected = useRealtimeConnected();
   const deck = useRef<SwipeDeckHandle>(null);
-  const { queue, status, error, reload, remove, restore } = useDiscoverQueue();
+  const resetKey = JSON.stringify([me?.preferences, me?.profile?.hasLocation, me?.profile?.city]);
+  const { queue, status, error, reload, remove, restore } = useDiscoverQueue(resetKey);
+
+  // Coming back to an empty deck: look again for new members.
+  useFocusEffect(
+    useCallback(() => {
+      if (queue.length === 0 && status === "ready") {
+        void reload();
+      }
+    }, [queue.length, status, reload])
+  );
   const [opened, setOpened] = useState<PublicProfile | null>(null);
   const [match, setMatch] = useState<MatchCreated | null>(null);
 

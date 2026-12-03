@@ -19,7 +19,6 @@ export default function PreferencesScreen({ navigation }: Props) {
     mutationFn: () => profileApi.updatePreferences(prefs),
     onSuccess: (next) => {
       queryClient.setQueryData(queryKeys.me, next);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.discover });
       showToast("Critères enregistrés.", "success");
       navigation.goBack();
     },

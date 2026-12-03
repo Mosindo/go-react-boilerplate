@@ -92,6 +92,12 @@ func ValidateEmail(email string) error {
 	if len(email) < 3 || len(email) > 254 {
 		return ErrInvalidEmail
 	}
+	for i := 0; i < len(email); i++ {
+		// ASCII only: keeps normalisation identical in Go and PostgreSQL.
+		if email[i] > 0x7e || email[i] < 0x21 {
+			return ErrInvalidEmail
+		}
+	}
 	addr, err := mail.ParseAddress(email)
 	if err != nil || addr.Address != email || addr.Name != "" {
 		return ErrInvalidEmail

@@ -1,11 +1,11 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to Lueur, a free dating app.
 
 ## Ground Rules
 
-- Keep the repository generic and reusable.
-- Avoid introducing product-specific naming into shared modules.
+- Lueur is free for its members: do not add paywalls, paid boosts, artificial limits or ads.
+- Privacy and safety first: never expose private member data, validate everything server-side.
 - Prefer incremental changes over broad refactors.
 - Update documentation when behavior, architecture, or setup changes.
 
@@ -35,9 +35,7 @@ Use short, descriptive branch names:
 - `feat/user-profiles`
 - `fix/chat-pagination`
 - `docs/architecture-update`
-- `chore/qa-lite-cleanup`
-
-For automated agent work, use the `codex/` prefix.
+- `chore/ci-cache`
 
 ## Pull Request Workflow
 
@@ -69,7 +67,8 @@ For automated agent work, use the `codex/` prefix.
 - Move reusable UI into shared components.
 - Keep API calls inside dedicated client modules.
 - Keep state and persistence concerns isolated from presentational components.
-- Follow the existing project structure before introducing new patterns.
+- Follow the existing project structure (`src/features/<domain>`, `src/ui`, `src/api`) before introducing new patterns.
+- No `any`; user-facing text in French; add `testID`s on elements used by the E2E test.
 
 ## Required Checks Before Pushing
 
@@ -77,20 +76,23 @@ Run these checks before pushing changes:
 
 ```bash
 cd services/api
-gofmt -w .
-go test ./...
-go build ./cmd/api
+gofmt -l .            # must print nothing
+go vet ./...
+DATABASE_URL_TEST=postgresql://app:app@localhost:5432/app_test?sslmode=disable go test ./...
+go build ./cmd/api ./cmd/seed
 ```
 
 ```bash
 cd apps/mobile
-npx tsc --noEmit
+npm run typecheck && npm run lint && npm run format:check && npm test && npm run build:web
 ```
 
-If the change touches integrated flows, also run:
+If the change touches integrated flows, also run the API smoke test and the E2E journey
+(see the "Tests et qualité" section of the README):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+```bash
+node scripts/smoke-api.mjs http://localhost:18080
+cd apps/mobile && npm run e2e:web
 ```
 
 ## Documentation Expectations

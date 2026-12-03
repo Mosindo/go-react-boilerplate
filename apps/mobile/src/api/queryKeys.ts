@@ -1,7 +1,6 @@
 export const queryKeys = {
   me: ["me"] as const,
   interests: ["interests"] as const,
-  discover: ["discover"] as const,
   likes: ["likes"] as const,
   matches: ["matches"] as const,
   match: (id: string) => ["match", id] as const,

@@ -16,7 +16,7 @@ function getLanIp() {
 }
 
 const ip = getLanIp();
-const apiUrl = `http://${ip}:18080`;
+const apiUrl = `http://${ip}:${process.env.API_HOST_PORT || 18080}`;
 
 console.log(`[mobile] Using API: ${apiUrl}`);
 

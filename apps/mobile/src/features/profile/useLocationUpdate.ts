@@ -36,7 +36,6 @@ export function useLocationUpdate(onDone?: () => void) {
     },
     onSuccess: (me) => {
       queryClient.setQueryData(queryKeys.me, me);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.discover });
       showToast("Localisation mise à jour.", "success");
       onDone?.();
     },

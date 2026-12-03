@@ -1,30 +1,26 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is `Lueur`, a free dating application (Expo app + Go API) built
+from the former `go-react-saas` boilerplate.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+A modern dating app that is 100 % free for its members:
+- no subscription, paywall, paid boost, artificial like limit or mandatory ads
+- every essential feature available to everyone (including "who liked me")
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
-
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
-- chat
+Core modules:
+- auth (accounts, sessions, recovery, account deletion)
+- profiles (profile, preferences, location, privacy, interests)
+- photos
+- discovery (feed, like/pass, matching)
+- matches (conversations / chat)
+- safety (blocks, reports)
 - notifications
-- files
+- realtime (WebSocket)
 
 ---
 
@@ -63,13 +59,14 @@ Target structure:
   - `middleware/`
   - `logger/`
   - `errors/`
+  - `authn/`, `httpx/`, `storage/`, `realtime/`, `geo/`, `mailer/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
-  - `chat/`
-  - `posts/`
-  - `comments/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
+  - `matches/`
+  - `safety/`
   - `notifications/`
 
 Each feature should contain:
@@ -109,7 +106,12 @@ User input:
 - Strict validation
 - Trim and normalize email
 - Validate pagination, filters, and sort inputs
-- Validate file metadata and upload constraints
+- Validate file metadata and upload constraints (content sniffing, size, dimensions, re-encoding)
+- Never expose another member's email, birthdate or coordinates
+
+Privacy:
+- Location is rounded (~1 km) before storage; only approximate distances are returned
+- Account deletion must erase all personal data and files
 
 Secrets:
 - Never hardcode secrets
@@ -117,6 +119,7 @@ Secrets:
   - `DATABASE_URL`
   - `JWT_SECRET`
   - `PORT` (default `8080`)
+  - optional: `APP_ENV`, `UPLOAD_DIR`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`, `SMTP_*`
 
 ---
 
@@ -130,12 +133,11 @@ Secrets:
 
 Required indexes:
 - `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
-- `conversation_participants (conversation_id, user_id)`
-- `messages (conversation_id, created_at)`
+- `swipes (swiper_id, target_id)` (primary key) and `swipes (target_id, created_at)` for likes received
+- `matches (user_a_id, user_b_id)` (unique) and `matches (user_b_id)`
+- `messages (match_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `blocks (blocker_id, blocked_id)` and `blocks (blocked_id)`
 
 ---
 
@@ -143,19 +145,22 @@ Required indexes:
 
 Before any backend delivery:
 
-- `gofmt ./...`
-- `go test ./...`
-- `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- `gofmt -l .` (must be empty) and `go vet ./...`
+- `go test ./...` with `DATABASE_URL_TEST` pointing to a throwaway database
+- `go build ./cmd/api` and `go build ./cmd/seed`
+- Frontend/API changes must also keep `npm ci`, `npm run typecheck`, `npm run lint`,
+  `npm run format:check`, `npm test` and `npm run build:web` healthy in `apps/mobile`
+- User-facing flow changes: run `npm run e2e:web` (see README)
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/integration_test.go`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
+- Auth (`/auth/*`, `/me`, recovery, account deletion)
+- Profiles and photos (`/me/*`, `/media/*`)
+- Discovery and matching (`/discover`, `/swipes`, `/likes`)
+- Chat and permissions (`/matches/*`, `/ws`)
+- Safety (`/blocks`, `/reports`)
 - Notifications (`/notifications`)
 
 ---
@@ -171,17 +176,16 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml` (`API_HOST_PORT`)
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
-  - register
-  - login
-  - users load
-  - posts load
-  - chat send/read
+  - register and complete onboarding (photo, location)
+  - discover profiles, like, get a match
+  - chat send/read (real time)
   - notifications read flow
+  - block/report and account deletion
 
 ---
 
@@ -207,7 +211,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Reintroducing paid features, paywalls or ads without approval
+- Exposing private member data (email, birthdate, coordinates) in public payloads
 
 ---
 

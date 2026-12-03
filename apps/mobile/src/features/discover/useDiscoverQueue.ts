@@ -11,7 +11,7 @@ const REFILL_AT = 3;
  * runs low and never shows a profile twice in a session (already processed
  * profiles are excluded server-side as well).
  */
-export function useDiscoverQueue() {
+export function useDiscoverQueue(resetKey: string) {
   const [queue, setQueue] = useState<PublicProfile[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -46,9 +46,11 @@ export function useDiscoverQueue() {
     }
   }, []);
 
+  // Reload from scratch on mount and whenever criteria or location change.
   useEffect(() => {
+    seen.current.clear();
     void load(true);
-  }, [load]);
+  }, [load, resetKey]);
 
   useEffect(() => {
     if (status === "ready" && !exhausted && queue.length <= REFILL_AT) {
@@ -66,7 +68,9 @@ export function useDiscoverQueue() {
     setQueue((q) => [profile, ...q.filter((p) => p.id !== profile.id)]);
   }, []);
 
-  return { queue, status, error, exhausted, reload: () => load(true), remove, restore };
+  const reload = useCallback(() => load(true), [load]);
+
+  return { queue, status, error, exhausted, reload, remove, restore };
 }
 
 export function isAlreadySwiped(e: unknown): boolean {
