@@ -78,7 +78,7 @@ func newRouter(d deps) (*gin.Engine, error) {
 		limiter(20, time.Minute, middleware.ByIP),
 		limiter(5, 15*time.Minute, middleware.ByIP),
 	)
-	profiles.RegisterRoutes(r, profiles.NewHandler(profilesService), requireUser)
+	profiles.RegisterRoutes(r, profiles.NewHandler(profilesService), requireUser, limiter(20, time.Hour, middleware.ByUser))
 	photos.RegisterRoutes(r,
 		photos.NewHandler(photos.NewService(photos.NewPGRepository(d.pool), d.store, signer, profilesService)),
 		requireUser,

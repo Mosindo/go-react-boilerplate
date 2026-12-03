@@ -21,8 +21,9 @@ type Publisher interface {
 }
 
 type client struct {
-	userID string
-	send   chan []byte
+	userID    string
+	sessionID string
+	send      chan []byte
 }
 
 type Hub struct {
@@ -89,6 +90,23 @@ func (h *Hub) Disconnect(userID string) {
 		close(c.send)
 	}
 	delete(h.clients, userID)
+}
+
+// DisconnectSession closes connections opened with one session (logout).
+func (h *Hub) DisconnectSession(sessionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for userID, set := range h.clients {
+		for c := range set {
+			if c.sessionID == sessionID {
+				close(c.send)
+				delete(set, c)
+			}
+		}
+		if len(set) == 0 {
+			delete(h.clients, userID)
+		}
+	}
 }
 
 // Noop is a Publisher that drops every event (tests, tools).

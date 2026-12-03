@@ -48,7 +48,7 @@ func Handler(hub *Hub, verifier *authn.Verifier) gin.HandlerFunc {
 		}
 		conn.SetReadLimit(maxReadBytes)
 
-		userID, ok := authenticate(c.Request.Context(), conn, verifier)
+		claims, ok := authenticate(c.Request.Context(), conn, verifier)
 		if !ok {
 			_ = conn.WriteControl(websocket.CloseMessage,
 				websocket.FormatCloseMessage(4401, "unauthorized"), time.Now().Add(writeTimeout))
@@ -56,28 +56,33 @@ func Handler(hub *Hub, verifier *authn.Verifier) gin.HandlerFunc {
 			return
 		}
 
-		cl := &client{userID: userID, send: make(chan []byte, sendQueueSize)}
+		cl := &client{userID: claims.UserID, sessionID: claims.SessionID, send: make(chan []byte, sendQueueSize)}
 		ready, _ := json.Marshal(Event{Type: "ready", Data: gin.H{}})
 		cl.send <- ready
 		hub.register(cl)
 
-		go writePump(conn, cl)
+		// The socket never outlives its access token: the client refreshes and reconnects.
+		var expires time.Time
+		if claims.ExpiresAt != nil {
+			expires = claims.ExpiresAt.Time
+		}
+		go writePump(conn, cl, expires)
 		readPump(conn)
 		hub.unregister(cl)
 	}
 }
 
-func authenticate(ctx context.Context, conn *websocket.Conn, verifier *authn.Verifier) (string, bool) {
+func authenticate(ctx context.Context, conn *websocket.Conn, verifier *authn.Verifier) (authn.Claims, bool) {
 	_ = conn.SetReadDeadline(time.Now().Add(authTimeout))
 	var msg authMessage
 	if err := conn.ReadJSON(&msg); err != nil || msg.Type != "auth" || msg.Token == "" {
-		return "", false
+		return authn.Claims{}, false
 	}
 	claims, err := verifier.Verify(ctx, msg.Token)
 	if err != nil {
-		return "", false
+		return authn.Claims{}, false
 	}
-	return claims.UserID, true
+	return claims, true
 }
 
 // readPump only keeps the connection alive and detects disconnects; clients
@@ -96,14 +101,24 @@ func readPump(conn *websocket.Conn) {
 	}
 }
 
-func writePump(conn *websocket.Conn, cl *client) {
+func writePump(conn *websocket.Conn, cl *client, expires time.Time) {
 	ticker := time.NewTicker(pingInterval)
+	var expiry <-chan time.Time
+	if !expires.IsZero() {
+		timer := time.NewTimer(time.Until(expires))
+		defer timer.Stop()
+		expiry = timer.C
+	}
 	defer func() {
 		ticker.Stop()
 		_ = conn.Close()
 	}()
 	for {
 		select {
+		case <-expiry:
+			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "token expired"))
+			return
 		case payload, ok := <-cl.send:
 			_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 			if !ok {

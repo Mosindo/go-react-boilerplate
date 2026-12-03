@@ -23,7 +23,7 @@ func TestDistanceKm(t *testing.T) {
 }
 
 func TestDisplayDistanceKm(t *testing.T) {
-	cases := map[float64]int{0: 2, 1.2: 2, 2.1: 3, 9.9: 10, 11: 15, 49: 50, 51: 60, 120.5: 130}
+	cases := map[float64]int{0: 2, 1.2: 2, 2.1: 5, 7: 10, 9.9: 10, 11: 15, 49: 50, 51: 60, 120.5: 130}
 	for in, want := range cases {
 		if got := DisplayDistanceKm(in); got != want {
 			t.Errorf("DisplayDistanceKm(%v) = %d, want %d", in, got, want)

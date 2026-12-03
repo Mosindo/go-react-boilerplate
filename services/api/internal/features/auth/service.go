@@ -28,6 +28,7 @@ var (
 	ErrWeakPassword        = errors.New("password too weak")
 	ErrInvalidResetCode    = errors.New("invalid or expired code")
 	ErrInvalidEmail        = errors.New("invalid email")
+	ErrWrongPassword       = errors.New("wrong password")
 )
 
 const (
@@ -49,6 +50,7 @@ type ObjectRemover interface {
 type Realtime interface {
 	realtime.Publisher
 	Disconnect(userID string)
+	DisconnectSession(sessionID string)
 }
 
 type Service struct {
@@ -109,9 +111,10 @@ func ValidateEmail(email string) error {
 	return nil
 }
 
-// ValidatePassword requires 8-128 characters with at least one letter and one digit.
+// ValidatePassword requires 8 characters (72 bytes max, the bcrypt limit)
+// with at least one letter and one digit.
 func ValidatePassword(password string) error {
-	if len(password) < 8 || len(password) > 128 {
+	if len(password) < 8 || len(password) > 72 {
 		return ErrWeakPassword
 	}
 	var letter, digit bool
@@ -180,6 +183,10 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, userAgent, ip strin
 	}
 	session, err := s.repo.RotateSession(ctx, hash, hashToken(next), userAgent, ip, s.now().Add(RefreshTokenTTL))
 	if errors.Is(err, errRepoNotFound) {
+		// A previously rotated token being replayed means it leaked: end that session.
+		if revoked, rerr := s.repo.RevokeReusedSession(ctx, hash); rerr == nil && revoked != "" {
+			s.realtime.DisconnectSession(revoked)
+		}
 		return Tokens{}, User{}, ErrInvalidRefreshToken
 	}
 	if err != nil {
@@ -201,7 +208,14 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	if hash == "" {
 		return ErrInvalidRefreshToken
 	}
-	return s.repo.RevokeSession(ctx, hash)
+	sessionID, err := s.repo.RevokeSession(ctx, hash)
+	if err != nil {
+		return err
+	}
+	if sessionID != "" {
+		s.realtime.DisconnectSession(sessionID)
+	}
+	return nil
 }
 
 // ForgotPassword always succeeds from the caller's point of view so that it
@@ -247,14 +261,17 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 	if err != nil {
 		return err
 	}
-	if active.Attempts >= MaxResetAttempts {
+	// Consume one attempt atomically before comparing, so parallel guesses
+	// cannot exceed the budget.
+	allowed, err := s.repo.ConsumeResetAttempt(ctx, active.ID, MaxResetAttempts)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return ErrInvalidResetCode
 	}
 	candidate := hashResetCode(stored.User.ID, NormalizeResetCode(code))
 	if !hmac.Equal([]byte(candidate), []byte(active.CodeHash)) {
-		if err := s.repo.IncrementResetAttempts(ctx, active.ID); err != nil {
-			return err
-		}
 		return ErrInvalidResetCode
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), s.bcryptCost)
@@ -281,7 +298,7 @@ func (s *Service) DeleteAccount(ctx context.Context, userID, password string) er
 		return err
 	}
 	if bcrypt.CompareHashAndPassword([]byte(stored.PasswordHash), []byte(password)) != nil {
-		return ErrInvalidCredentials
+		return ErrWrongPassword
 	}
 	deleted, err := s.repo.DeleteUser(ctx, userID)
 	if err != nil {

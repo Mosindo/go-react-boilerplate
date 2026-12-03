@@ -20,6 +20,7 @@ var cases = []httpx.Case{
 	{Err: ErrInvalidCredentials, Status: http.StatusUnauthorized, Code: "invalid_credentials", Message: "invalid email or password"},
 	{Err: ErrInvalidRefreshToken, Status: http.StatusUnauthorized, Code: "invalid_refresh_token", Message: "session expired"},
 	{Err: ErrWeakPassword, Status: http.StatusBadRequest, Code: "weak_password", Message: "password must be 8+ characters with letters and digits"},
+	{Err: ErrWrongPassword, Status: http.StatusForbidden, Code: "wrong_password", Message: "wrong password"},
 	{Err: ErrInvalidEmail, Status: http.StatusBadRequest, Code: "invalid_email", Message: "invalid email address"},
 	{Err: ErrInvalidResetCode, Status: http.StatusBadRequest, Code: "invalid_reset_code", Message: "invalid or expired code"},
 }

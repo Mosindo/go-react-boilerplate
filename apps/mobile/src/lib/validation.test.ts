@@ -22,6 +22,7 @@ test("passwordProblem", () => {
   assert.equal(passwordProblem("Password1"), null);
   assert.notEqual(passwordProblem("short1"), null);
   assert.notEqual(passwordProblem("onlyletters"), null);
+  assert.notEqual(passwordProblem("a1".repeat(40)), null);
 });
 
 test("isValidEmail", () => {

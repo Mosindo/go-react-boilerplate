@@ -28,6 +28,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - JWT access tokens are bound to server sessions (immediate revocation), only HS256 with mandatory expiration and issuer.
 - `X-Forwarded-For` is trusted only from configured proxies.
 
+### Security (post-review hardening)
+- Refresh-token reuse revokes the session; WebSockets close on logout and token expiry.
+- Passwords limited to 72 bytes (bcrypt), atomic reset-code attempt budget, wrong password on account deletion returns 403.
+- Likes require the target to be discoverable (or to have liked you); search radius applies both ways; coarser
+  distance buckets and rate-limited location updates.
+
 ## [0.1.0] - 2026-03-17
 
 ### Added

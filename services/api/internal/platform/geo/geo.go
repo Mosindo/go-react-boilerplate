@@ -27,14 +27,17 @@ func DistanceKm(lat1, lng1, lat2, lng2 float64) float64 {
 }
 
 // DisplayDistanceKm turns a raw distance into the approximate value shown to
-// other users: never below 2 km, and coarser buckets as the distance grows,
-// which prevents trilateration of someone's position.
+// other users: never below 2 km and coarse buckets (2, 5, 10, then steps of
+// 5 or 10 km), which, with rounded storage and rate-limited location updates,
+// makes trilateration of someone's position impractical.
 func DisplayDistanceKm(km float64) int {
 	switch {
 	case km < 2:
 		return 2
+	case km < 5:
+		return 5
 	case km < 10:
-		return int(math.Ceil(km))
+		return 10
 	case km < 50:
 		return int(math.Ceil(km/5) * 5)
 	default:

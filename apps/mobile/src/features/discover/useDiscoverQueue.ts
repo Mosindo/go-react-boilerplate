@@ -18,13 +18,19 @@ export function useDiscoverQueue(resetKey: string) {
   const [exhausted, setExhausted] = useState(false);
   const seen = useRef(new Set<string>());
   const inFlight = useRef(false);
+  // Incremented on every reset: responses of older generations are ignored.
+  const generation = useRef(0);
   const queueRef = useRef<PublicProfile[]>([]);
   queueRef.current = queue;
 
   const load = useCallback(async (reset = false) => {
-    if (inFlight.current) {
+    if (inFlight.current && !reset) {
       return;
     }
+    if (reset) {
+      generation.current += 1;
+    }
+    const gen = generation.current;
     inFlight.current = true;
     if (reset) {
       setStatus("loading");
@@ -33,16 +39,25 @@ export function useDiscoverQueue(resetKey: string) {
     try {
       const exclude = reset ? [] : queueRef.current.map((p) => p.id);
       const batch = await discoveryApi.feed(exclude, BATCH);
+      if (gen !== generation.current) {
+        return;
+      }
       const fresh = batch.filter((p) => !seen.current.has(p.id) && !exclude.includes(p.id));
       setQueue((q) => (reset ? fresh : [...q, ...fresh.filter((p) => !q.some((x) => x.id === p.id))]));
-      setExhausted(batch.length < BATCH);
+      // Stop refilling when nothing new came back (avoids a stuck or looping refill).
+      setExhausted(batch.length < BATCH || fresh.length === 0);
       setStatus("ready");
       setError(null);
     } catch (e) {
+      if (gen !== generation.current) {
+        return;
+      }
       setError(errorMessage(e));
       setStatus((s) => (s === "loading" || reset ? "error" : s));
     } finally {
-      inFlight.current = false;
+      if (gen === generation.current) {
+        inFlight.current = false;
+      }
     }
   }, []);
 

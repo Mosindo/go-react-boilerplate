@@ -128,7 +128,13 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   try {
     return await rawRequest<T>(path, options);
   } catch (error) {
-    const canRetry = options.auth !== false && error instanceof ApiError && error.status === 401 && currentTokens();
+    // Only an expired/invalid access token is worth a refresh (not e.g. a wrong password).
+    const canRetry =
+      options.auth !== false &&
+      error instanceof ApiError &&
+      error.status === 401 &&
+      (error.code === "invalid_token" || error.code === "missing_token") &&
+      currentTokens();
     if (!canRetry) {
       throw error;
     }

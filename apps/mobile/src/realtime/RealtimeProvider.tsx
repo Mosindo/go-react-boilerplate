@@ -140,6 +140,8 @@ export function RealtimeProvider({ myId, children }: { myId: string | undefined;
           void queryClient.invalidateQueries({ queryKey: queryKeys.matches });
           void queryClient.invalidateQueries({ queryKey: queryKeys.unreadMessages });
           void queryClient.invalidateQueries({ queryKey: queryKeys.unreadNotifications });
+          void queryClient.invalidateQueries({ queryKey: ["messages"] });
+          void queryClient.invalidateQueries({ queryKey: ["match"] });
           return;
         }
         handle(event, myId);

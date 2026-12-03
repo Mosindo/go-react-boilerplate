@@ -11,7 +11,7 @@ func TestValidatePassword(t *testing.T) {
 			t.Errorf("%q should be accepted", ok)
 		}
 	}
-	for _, bad := range []string{"short1", "onlyletters", "1234567890", strings.Repeat("a1", 65)} {
+	for _, bad := range []string{"short1", "onlyletters", "1234567890", strings.Repeat("a1", 37)} {
 		if err := ValidatePassword(bad); err == nil {
 			t.Errorf("%q should be rejected", bad)
 		}

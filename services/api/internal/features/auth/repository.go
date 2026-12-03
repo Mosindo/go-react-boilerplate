@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,10 +23,11 @@ type Repository interface {
 	GetUserByID(ctx context.Context, userID string) (storedUser, error)
 	CreateSession(ctx context.Context, userID, tokenHash, userAgent, ip string, expiresAt time.Time) (storedSession, error)
 	RotateSession(ctx context.Context, tokenHash, nextHash, userAgent, ip string, expiresAt time.Time) (storedSession, error)
-	RevokeSession(ctx context.Context, tokenHash string) error
+	RevokeSession(ctx context.Context, tokenHash string) (string, error)
+	RevokeReusedSession(ctx context.Context, tokenHash string) (string, error)
 	CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
 	ActiveResetCode(ctx context.Context, userID string) (storedResetCode, error)
-	IncrementResetAttempts(ctx context.Context, codeID string) error
+	ConsumeResetAttempt(ctx context.Context, codeID string, max int) (bool, error)
 	ResetPassword(ctx context.Context, userID, codeID, passwordHash string) error
 	DeleteUser(ctx context.Context, userID string) (deletedAccount, error)
 }
@@ -88,7 +90,8 @@ func (r *PGRepository) RotateSession(ctx context.Context, tokenHash, nextHash, u
 	var s storedSession
 	err := r.pool.QueryRow(ctx, `
 		UPDATE sessions
-		SET token_hash = $2,
+		SET previous_token_hash = token_hash,
+		    token_hash = $2,
 		    user_agent = COALESCE($3, user_agent),
 		    ip_address = COALESCE($4, ip_address),
 		    expires_at = $5,
@@ -102,11 +105,29 @@ func (r *PGRepository) RotateSession(ctx context.Context, tokenHash, nextHash, u
 	return s, err
 }
 
-func (r *PGRepository) RevokeSession(ctx context.Context, tokenHash string) error {
-	_, err := r.pool.Exec(ctx, `
-		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash)
-	return err
+func (r *PGRepository) RevokeSession(ctx context.Context, tokenHash string) (string, error) {
+	var id string
+	err := r.pool.QueryRow(ctx, `
+		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL RETURNING id
+	`, tokenHash).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// RevokeReusedSession revokes the active session whose previous refresh
+// token is being replayed.
+func (r *PGRepository) RevokeReusedSession(ctx context.Context, tokenHash string) (string, error) {
+	var id string
+	err := r.pool.QueryRow(ctx, `
+		UPDATE sessions SET revoked_at = NOW()
+		WHERE previous_token_hash = $1 AND revoked_at IS NULL RETURNING id
+	`, tokenHash).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 func (r *PGRepository) CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time) error {
@@ -142,9 +163,14 @@ func (r *PGRepository) ActiveResetCode(ctx context.Context, userID string) (stor
 	return c, err
 }
 
-func (r *PGRepository) IncrementResetAttempts(ctx context.Context, codeID string) error {
-	_, err := r.pool.Exec(ctx, `UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = $1`, codeID)
-	return err
+func (r *PGRepository) ConsumeResetAttempt(ctx context.Context, codeID string, max int) (bool, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = $1 AND attempts < $2
+	`, codeID, max)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // ResetPassword sets the new hash, consumes the code and revokes every
@@ -235,9 +261,12 @@ func nullable(v string) any {
 	return v
 }
 
+// truncate returns valid UTF-8 of at most n runes.
 func truncate(v string, n int) string {
-	if len(v) > n {
-		return v[:n]
+	v = strings.ToValidUTF8(v, "")
+	runes := []rune(v)
+	if len(runes) > n {
+		return string(runes[:n])
 	}
 	return v
 }

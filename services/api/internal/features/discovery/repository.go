@@ -99,6 +99,7 @@ func (r *PGRepository) Candidates(ctx context.Context, viewerID string, exclude 
 			OR (
 				c.latitude BETWEEN me.latitude - me.max_distance_km / 111.0 AND me.latitude + me.max_distance_km / 111.0
 				AND d.km <= me.max_distance_km
+				AND d.km <= cp.max_distance_km
 			)
 		  )
 		  AND c.user_id <> ALL ($2::uuid[])
@@ -158,7 +159,14 @@ func (r *PGRepository) Swipe(ctx context.Context, swiperID, targetID, direction 
 
 	var available bool
 	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM profiles WHERE user_id = $2)
+		SELECT EXISTS (
+			SELECT 1 FROM profiles p
+			WHERE p.user_id = $2
+			  AND (
+				p.is_discoverable
+				OR EXISTS (SELECT 1 FROM swipes l WHERE l.swiper_id = $2 AND l.target_id = $1 AND l.direction = 'like')
+			  )
+		   )
 		   AND NOT EXISTS (
 			SELECT 1 FROM blocks
 			WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)

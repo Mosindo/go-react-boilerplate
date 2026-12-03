@@ -3,6 +3,7 @@ const MESSAGES: Record<string, string> = {
   email_taken: "Un compte existe déjà avec cet e-mail.",
   invalid_email: "Adresse e-mail invalide.",
   invalid_credentials: "E-mail ou mot de passe incorrect.",
+  wrong_password: "Mot de passe incorrect.",
   weak_password: "Le mot de passe doit contenir 8 caractères, des lettres et des chiffres.",
   invalid_reset_code: "Code invalide ou expiré.",
   invalid_refresh_token: "Votre session a expiré. Reconnectez-vous.",

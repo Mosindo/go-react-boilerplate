@@ -377,6 +377,35 @@ func TestAuthLifecycle(t *testing.T) {
 	e.expect(e.do("GET", "/me", m.token, nil), 200)
 }
 
+func TestRefreshReuseRevokesSessionAndLongPasswords(t *testing.T) {
+	e := setup(t)
+	m := e.register("reuse")
+	var next authRes
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": m.refresh}), 200).json(t, &next)
+	// Replaying the old token (as a thief would) revokes the session entirely.
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": m.refresh}), 401)
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": next.RefreshToken}), 401)
+	e.expect(e.do("GET", "/me", next.AccessToken, nil), 401)
+
+	long := strings.Repeat("a1", 40) // 80 bytes > bcrypt limit
+	r := e.expect(e.do("POST", "/auth/register", "", map[string]string{"email": "long@test.lueur.invalid", "password": long}), 400)
+	if r.code(t) != "weak_password" {
+		t.Fatalf("unexpected %s", r.body)
+	}
+}
+
+func TestSwipeRespectsPausedProfiles(t *testing.T) {
+	e := setup(t)
+	lat, lng := region()
+	ada := e.onboard("ada", profileSpec{name: "Ada", gender: "woman", interestedIn: []string{"man"}, lat: lat, lng: lng})
+	leo := e.onboard("leo", profileSpec{name: "Leo", gender: "man", interestedIn: []string{"woman"}, lat: lat, lng: lng})
+	e.expect(e.do("PUT", "/me/privacy", ada.token, map[string]any{"isDiscoverable": false, "showDistance": true}), 200)
+	e.expect(e.do("POST", "/swipes", leo.token, map[string]string{"targetId": ada.id, "direction": "like"}), 404)
+	// Ada can still like Leo; Leo can then answer even though Ada is paused.
+	e.expect(e.do("POST", "/swipes", ada.token, map[string]string{"targetId": leo.id, "direction": "like"}), 200)
+	e.expect(e.do("POST", "/swipes", leo.token, map[string]string{"targetId": ada.id, "direction": "like"}), 201)
+}
+
 func TestPasswordRecovery(t *testing.T) {
 	e := setup(t)
 	m := e.register("recovery")
@@ -865,7 +894,7 @@ func TestDeleteAccount(t *testing.T) {
 	ws := e.dialWS(t, tom.token)
 	defer ws.Close()
 
-	e.expect(e.do("DELETE", "/me", una.token, map[string]string{"password": "nope1234"}), 401)
+	e.expect(e.do("DELETE", "/me", una.token, map[string]string{"password": "nope1234"}), 403)
 	e.expect(e.do("DELETE", "/me", una.token, map[string]string{"password": "Password123"}), 204)
 	if ev := readEvent(t, ws, "match.removed"); !strings.Contains(string(ev), s.Match.ID) {
 		t.Fatalf("former match must be told the conversation is gone: %s", ev)
