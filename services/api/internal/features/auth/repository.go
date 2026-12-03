@@ -27,7 +27,7 @@ type Repository interface {
 	ActiveResetCode(ctx context.Context, userID string) (storedResetCode, error)
 	IncrementResetAttempts(ctx context.Context, codeID string) error
 	ResetPassword(ctx context.Context, userID, codeID, passwordHash string) error
-	DeleteUser(ctx context.Context, userID string) (photoKeys []string, err error)
+	DeleteUser(ctx context.Context, userID string) (deletedAccount, error)
 }
 
 type PGRepository struct {
@@ -176,37 +176,56 @@ func (r *PGRepository) ResetPassword(ctx context.Context, userID, codeID, passwo
 // DeleteUser removes the account; every personal row cascades (profile,
 // photos, swipes, matches, messages, blocks, notifications, sessions).
 // Reports filed by or against the account are kept anonymised for moderation.
-func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string, error) {
+func (r *PGRepository) DeleteUser(ctx context.Context, userID string) (deletedAccount, error) {
+	var out deletedAccount
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `SELECT storage_key FROM photos WHERE user_id = $1`, userID)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
-	keys := make([]string, 0, 6)
 	for rows.Next() {
 		var k string
 		if err := rows.Scan(&k); err != nil {
 			rows.Close()
-			return nil, err
+			return out, err
 		}
-		keys = append(keys, k)
+		out.PhotoKeys = append(out.PhotoKeys, k)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return out, err
+	}
+	rows, err = tx.Query(ctx, `
+		SELECT id, CASE WHEN user_a_id = $1 THEN user_b_id ELSE user_a_id END
+		FROM matches WHERE user_a_id = $1 OR user_b_id = $1
+	`, userID)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var m removedMatch
+		if err := rows.Scan(&m.ID, &m.OtherID); err != nil {
+			rows.Close()
+			return out, err
+		}
+		out.Matches = append(out.Matches, m)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
 	}
 	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	if tag.RowsAffected() == 0 {
-		return nil, errRepoNotFound
+		return out, errRepoNotFound
 	}
-	return keys, tx.Commit(ctx)
+	return out, tx.Commit(ctx)
 }
 
 func nullable(v string) any {

@@ -40,6 +40,7 @@ type storedPublic struct {
 	DistanceKm     *float64
 	InterestSlugs  []string
 	InterestLabels []string
+	IsDemo         bool
 }
 
 type Repository interface {
@@ -267,8 +268,9 @@ func (r *PGRepository) GetPublic(ctx context.Context, viewerID string, ids []str
 	rows, err := r.pool.Query(ctx, `
 		SELECT p.user_id, p.first_name, date_part('year', age(p.birthdate))::int, p.gender, p.bio, p.city,
 		       CASE WHEN p.show_distance THEN distance_km(v.latitude, v.longitude, p.latitude, p.longitude) END,
-		       COALESCE(i.slugs, '{}'), COALESCE(i.labels, '{}')
+		       COALESCE(i.slugs, '{}'), COALESCE(i.labels, '{}'), u.is_demo
 		FROM profiles p
+		JOIN users u ON u.id = p.user_id
 		LEFT JOIN profiles v ON v.user_id = $1
 		LEFT JOIN LATERAL (
 			SELECT array_agg(it.slug ORDER BY it.label) AS slugs, array_agg(it.label ORDER BY it.label) AS labels
@@ -284,7 +286,7 @@ func (r *PGRepository) GetPublic(ctx context.Context, viewerID string, ids []str
 	out := make([]storedPublic, 0, len(ids))
 	for rows.Next() {
 		var p storedPublic
-		if err := rows.Scan(&p.ID, &p.FirstName, &p.Age, &p.Gender, &p.Bio, &p.City, &p.DistanceKm, &p.InterestSlugs, &p.InterestLabels); err != nil {
+		if err := rows.Scan(&p.ID, &p.FirstName, &p.Age, &p.Gender, &p.Bio, &p.City, &p.DistanceKm, &p.InterestSlugs, &p.InterestLabels, &p.IsDemo); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

@@ -862,8 +862,14 @@ func TestDeleteAccount(t *testing.T) {
 	}
 	rows.Close()
 
+	ws := e.dialWS(t, tom.token)
+	defer ws.Close()
+
 	e.expect(e.do("DELETE", "/me", una.token, map[string]string{"password": "nope1234"}), 401)
 	e.expect(e.do("DELETE", "/me", una.token, map[string]string{"password": "Password123"}), 204)
+	if ev := readEvent(t, ws, "match.removed"); !strings.Contains(string(ev), s.Match.ID) {
+		t.Fatalf("former match must be told the conversation is gone: %s", ev)
+	}
 	e.expect(e.do("GET", "/me", una.token, nil), 401)
 	e.expect(e.do("POST", "/auth/login", "", map[string]string{"email": una.email, "password": "Password123"}), 401)
 

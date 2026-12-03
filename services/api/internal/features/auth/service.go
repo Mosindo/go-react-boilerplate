@@ -17,6 +17,7 @@ import (
 
 	"example.com/api/internal/platform/authn"
 	"example.com/api/internal/platform/mailer"
+	"example.com/api/internal/platform/realtime"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -43,8 +44,10 @@ type ObjectRemover interface {
 	Delete(key string) error
 }
 
-// Disconnector closes realtime connections of a deleted account.
-type Disconnector interface {
+// Realtime closes connections of a deleted account and tells former matches
+// that the conversation is gone.
+type Realtime interface {
+	realtime.Publisher
 	Disconnect(userID string)
 }
 
@@ -53,13 +56,13 @@ type Service struct {
 	jwtSecret  []byte
 	mailer     mailer.Mailer
 	objects    ObjectRemover
-	realtime   Disconnector
+	realtime   Realtime
 	bcryptCost int
 	dummyHash  []byte
 	now        func() time.Time
 }
 
-func NewService(repo Repository, jwtSecret []byte, m mailer.Mailer, objects ObjectRemover, rt Disconnector) *Service {
+func NewService(repo Repository, jwtSecret []byte, m mailer.Mailer, objects ObjectRemover, rt Realtime) *Service {
 	s := &Service{
 		repo:       repo,
 		jwtSecret:  jwtSecret,
@@ -274,11 +277,14 @@ func (s *Service) DeleteAccount(ctx context.Context, userID, password string) er
 	if bcrypt.CompareHashAndPassword([]byte(stored.PasswordHash), []byte(password)) != nil {
 		return ErrInvalidCredentials
 	}
-	keys, err := s.repo.DeleteUser(ctx, userID)
+	deleted, err := s.repo.DeleteUser(ctx, userID)
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
+	for _, m := range deleted.Matches {
+		s.realtime.Publish(m.OtherID, realtime.Event{Type: "match.removed", Data: map[string]string{"matchId": m.ID}})
+	}
+	for _, key := range deleted.PhotoKeys {
 		if err := s.objects.Delete(key); err != nil {
 			log.Printf(`{"event":"account_delete_photo_failed","error":%q}`, err.Error())
 		}

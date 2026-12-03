@@ -66,3 +66,13 @@ type storedResetCode struct {
 	CodeHash string
 	Attempts int
 }
+
+type removedMatch struct {
+	ID      string
+	OtherID string
+}
+
+type deletedAccount struct {
+	PhotoKeys []string
+	Matches   []removedMatch
+}

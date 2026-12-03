@@ -80,6 +80,8 @@ type PublicProfile struct {
 	DistanceKm *int       `json:"distanceKm"`
 	Interests  []Interest `json:"interests"`
 	Photos     []Photo    `json:"photos"`
+	// IsDemo flags seeded demonstration accounts so they are never mistaken for real members.
+	IsDemo bool `json:"isDemo"`
 }
 
 type ProfileInput struct {

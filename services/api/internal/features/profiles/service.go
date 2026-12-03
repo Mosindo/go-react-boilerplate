@@ -178,6 +178,7 @@ func (s *Service) PublicProfiles(ctx context.Context, viewerID string, ids []str
 			DistanceKm: distance,
 			Interests:  zipInterests(row.InterestSlugs, row.InterestLabels),
 			Photos:     s.signPhotos(byUser[row.ID]),
+			IsDemo:     row.IsDemo,
 		}
 	}
 	return out, nil
