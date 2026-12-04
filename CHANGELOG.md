@@ -1,4 +1,4 @@
-# go-react-saas Changelog
+# Lueur Changelog
 
 All notable changes to this project will be documented in this file.
 
@@ -7,8 +7,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-04
+
 ### Added
-- Placeholder for upcoming unreleased changes.
+- Lueur, a free dating application built on the boilerplate: onboarding, profiles, photos, discovery with mutual
+  preferences, likes/passes, race-free matching, realtime chat (WebSocket), notifications, blocks, reports,
+  privacy settings, password recovery and account deletion.
+- Tracked SQL migrations, demo seed command, rate limiting, signed media URLs, image sanitisation.
+- Light/dark themed French UI, ESLint/Prettier/Jest tooling, API and Playwright web end-to-end tests, CI jobs.
+
+### Changed
+- Every authenticated request now checks that its session is still active.
+- Gin only trusts configured proxies (`TRUSTED_PROXIES`).
+
+### Removed
+- Stripe billing, organizations, posts, comments, votes, generic users/files endpoints, Tamagui, PowerShell
+  smoke scripts and Maestro flow (replaced by cross-platform Node/Playwright scripts).
 
 ## [0.1.0] - 2026-03-17
 
