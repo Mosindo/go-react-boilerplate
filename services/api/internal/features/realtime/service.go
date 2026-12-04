@@ -30,11 +30,10 @@ func (s *Service) StillValid(ctx context.Context, identity middleware.Identity) 
 }
 
 func (s *Service) Join(userID string) (*platformrt.Client, bool) {
-	if s.hub.ConnectionCount(userID) >= maxConnectionsPerUser {
+	client := platformrt.NewClient(userID, 64)
+	if !s.hub.RegisterLimited(client, maxConnectionsPerUser) {
 		return nil, false
 	}
-	client := platformrt.NewClient(userID, 64)
-	s.hub.Register(client)
 	return client, true
 }
 

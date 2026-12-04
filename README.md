@@ -257,16 +257,20 @@ Toutes les routes (sauf mention) exigent `Authorization: Bearer <accessToken>`. 
 ## Sécurité et vie privée
 
 - Mots de passe bcrypt (coût 12), politique lettre + chiffre, comparaison à temps constant même pour un e-mail
-  inconnu ; e-mails normalisés (trim + minuscules).
+  inconnu ; e-mails normalisés (trim + minuscules). Limite par compte (10 essais / 15 min) en plus de la limite par
+  IP (IPv6 regroupée par /64). Récupération : code à 6 chiffres, 5 essais réservés atomiquement, e-mail envoyé en
+  arrière-plan (temps de réponse identique que le compte existe ou non). L'inscription indique en revanche qu'un
+  e-mail est déjà pris (choix d'ergonomie assumé).
 - Access tokens JWT HS256 de 15 min (algorithme et expiration vérifiés strictement), refresh tokens opaques
   hachés en base et tournants ; **chaque requête vérifie que la session n'est pas révoquée** (logout,
   réinitialisation, suppression, suspension).
 - Autorisation côté serveur partout : un non-participant reçoit 404 sur une conversation ; les likes sont
   revalidés (préférences, blocages, visibilité) — le client n'est jamais cru.
-- Position : arrondie à une grille d'environ 1 km avant stockage, jamais renvoyée ; distance affichée arrondie
-  (≥ 2 km, puis par paliers de 5 km au-delà de 10 km) contre la trilatération ; option pour la masquer.
-- Photos : type détecté sur le contenu, JPEG/PNG/WebP uniquement, dimensions bornées (anti « decompression
-  bomb »), ré-encodage JPEG (supprime EXIF/GPS et tout contenu caché), noms de fichiers générés côté serveur,
+- Position : arrondie à une grille d'environ 1 km avant stockage, jamais renvoyée ; distance affichée par paliers
+  de 5 km (« moins de 5 km » au minimum), masquée au-delà du rayon de recherche de l'observateur, changements de
+  position limités (10/heure) pour freiner la trilatération ; option pour masquer sa distance.
+- Photos : type détecté sur le contenu, JPEG/PNG/WebP uniquement, dimensions bornées (24 Mpx, 2 décodages
+  simultanés max — anti « decompression bomb »), ré-encodage JPEG (supprime EXIF/GPS et tout contenu caché), noms de fichiers générés côté serveur,
   servies via URLs HMAC expirantes.
 - Rate limiting par IP (auth, récupération) et par utilisateur (swipes, messages, uploads, signalements),
   proxies de confiance explicites, limite de taille des requêtes, en-têtes de sécurité, CORS restreint, réponses
@@ -290,6 +294,8 @@ Toutes les routes (sauf mention) exigent `Authorization: Bearer <accessToken>`. 
   transparent) — l'algorithme peut évoluer sans toucher aux règles.
 - **Notifications in-app** (pas de push natif) : pas de service tiers ni de token à gérer ; les messages sont
   signalés par les badges de non-lus. Les notifications push Expo peuvent être ajoutées via `notifications.Notify`.
+- **Blocage et swipe sérialisés** par le même verrou de paire : un like concurrent d'un blocage ne peut pas
+  recréer de match ; la messagerie revérifie aussi l'absence de blocage.
 - **Signalement = blocage** + mise en revue automatique (masqué de la découverte) à 3 signalements distincts
   sur 30 jours ; la modération humaine se fait sur la table `reports`.
 - **Interface en français**, thème clair/sombre suivant le système, gestes toujours doublés de boutons.

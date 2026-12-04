@@ -114,7 +114,7 @@ func (r *PGRepository) Swipe(ctx context.Context, swiperID, targetID, action str
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	low, high := orderedPair(swiperID, targetID)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, low+":"+high); err != nil {
+	if err := LockPair(ctx, tx, swiperID, targetID); err != nil {
 		return nil, err
 	}
 
@@ -236,6 +236,14 @@ func EndMatchTx(ctx context.Context, tx pgx.Tx, userA, userB, by string) (*Match
 		return nil, err
 	}
 	return &m, nil
+}
+
+// LockPair takes a transaction-scoped advisory lock on an unordered user pair.
+// Swipes and blocks on the same pair are therefore serialised.
+func LockPair(ctx context.Context, tx pgx.Tx, a, b string) error {
+	low, high := orderedPair(a, b)
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, low+":"+high)
+	return err
 }
 
 func orderedPair(a, b string) (string, string) {

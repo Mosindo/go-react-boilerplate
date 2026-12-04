@@ -105,19 +105,32 @@ func (r *PGRepository) Insert(ctx context.Context, userID string, photo NewPhoto
 	return stored, tx.Commit(ctx)
 }
 
+// Replace locks the row so concurrent replacements of the same photo each
+// get back the key they actually replaced (no orphaned file).
 func (r *PGRepository) Replace(ctx context.Context, userID, photoID string, photo NewPhoto) (string, error) {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var oldKey string
-	err := r.dbPool.QueryRow(ctx, `
-		UPDATE photos p
-		SET storage_key = $3, size_bytes = $4, width = $5, height = $6, created_at = NOW()
-		FROM photos old
-		WHERE p.id = old.id AND p.id = $2 AND p.user_id = $1
-		RETURNING old.storage_key
-	`, userID, photoID, photo.StorageKey, photo.SizeBytes, photo.Width, photo.Height).Scan(&oldKey)
+	err = tx.QueryRow(ctx, `
+		SELECT storage_key FROM photos WHERE id = $1 AND user_id = $2 FOR UPDATE
+	`, photoID, userID).Scan(&oldKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
-	return oldKey, err
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE photos SET storage_key = $2, size_bytes = $3, width = $4, height = $5, created_at = NOW()
+		WHERE id = $1
+	`, photoID, photo.StorageKey, photo.SizeBytes, photo.Width, photo.Height); err != nil {
+		return "", err
+	}
+	return oldKey, tx.Commit(ctx)
 }
 
 func (r *PGRepository) Delete(ctx context.Context, userID, photoID string) (string, error) {

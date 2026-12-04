@@ -5,6 +5,7 @@ package ratelimit
 
 import (
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -80,7 +81,21 @@ func (l *Limiter) sweep(now time.Time) {
 type KeyFunc func(c *gin.Context) string
 
 // ByIP keys requests by client IP (see TRUSTED_PROXIES for proxy handling).
-func ByIP(c *gin.Context) string { return "ip:" + c.ClientIP() }
+// IPv6 clients are keyed by their /64 prefix: a single host usually owns a
+// whole /64, so keying by full address would make limits trivial to bypass.
+func ByIP(c *gin.Context) string { return "ip:" + IPKey(c.ClientIP()) }
+
+// IPKey normalises an IP for rate limiting (IPv4 as-is, IPv6 as its /64).
+func IPKey(raw string) string {
+	ip := net.ParseIP(raw)
+	if ip == nil {
+		return raw
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
 
 // ByUser keys requests by authenticated user, falling back to IP.
 func ByUser(c *gin.Context) string {

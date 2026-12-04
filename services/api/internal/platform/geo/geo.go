@@ -25,17 +25,14 @@ func DistanceKm(lat1, lon1, lat2, lon2 float64) float64 {
 }
 
 // ApproxDistanceKm turns a precise distance into the value shown to users:
-// never below 2 km, whole kilometres up to 10, then buckets of 5 km. Combined
-// with coordinate coarsening this defeats trilateration attempts.
+// 5 km buckets with a 5 km floor ("less than 5 km"). Together with coordinate
+// coarsening, the location-update rate limit and hiding distances beyond the
+// viewer's search radius, this makes trilateration slow and imprecise.
 func ApproxDistanceKm(km float64) int {
-	switch {
-	case km < 2:
-		return 2
-	case km < 10:
-		return int(math.Round(km))
-	default:
-		return int(math.Round(km/5) * 5)
+	if km < 5 {
+		return 5
 	}
+	return int(math.Round(km/5) * 5)
 }
 
 // LatitudeDelta returns the latitude span covering radiusKm, used for an

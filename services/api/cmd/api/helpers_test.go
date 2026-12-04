@@ -47,7 +47,18 @@ func (m *captureMailer) Send(_ context.Context, msg mailer.Message) error {
 
 var codePattern = regexp.MustCompile(`\b(\d{6})\b`)
 
+// lastCodeFor waits briefly: recovery e-mails are sent in the background.
 func (m *captureMailer) lastCodeFor(email string) string {
+	for i := 0; i < 100; i++ {
+		if code := m.findCode(email); code != "" {
+			return code
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return ""
+}
+
+func (m *captureMailer) findCode(email string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := len(m.sent) - 1; i >= 0; i-- {

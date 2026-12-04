@@ -24,7 +24,7 @@ func TestDistanceKm(t *testing.T) {
 }
 
 func TestApproxDistanceKm(t *testing.T) {
-	cases := map[float64]int{0: 2, 1.4: 2, 2.4: 2, 3.6: 4, 9.4: 9, 11: 10, 13: 15, 392: 390}
+	cases := map[float64]int{0: 5, 1.4: 5, 4.9: 5, 7.4: 5, 7.6: 10, 11: 10, 13: 15, 392: 390}
 	for in, want := range cases {
 		if got := ApproxDistanceKm(in); got != want {
 			t.Errorf("ApproxDistanceKm(%v) = %d, want %d", in, got, want)

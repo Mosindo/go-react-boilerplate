@@ -18,6 +18,7 @@ import (
 
 	"example.com/api/internal/platform/mailer"
 	"example.com/api/internal/platform/middleware"
+	"example.com/api/internal/platform/ratelimit"
 	"example.com/api/internal/platform/realtime"
 	"example.com/api/internal/platform/storage"
 	"github.com/golang-jwt/jwt/v5"
@@ -33,6 +34,7 @@ var (
 	ErrInvalidResetCode    = errors.New("invalid reset code")
 	ErrAccountSuspended    = errors.New("account suspended")
 	ErrInvalidEmail        = errors.New("invalid email")
+	ErrTooManyAttempts     = errors.New("too many attempts for this account")
 )
 
 const (
@@ -64,6 +66,7 @@ type Service struct {
 	publisher  realtime.Publisher
 	disconnect Disconnector
 	bcryptCost int
+	perAccount *ratelimit.Limiter
 	now        func() time.Time
 }
 
@@ -76,6 +79,9 @@ type Dependencies struct {
 	Disconnect Disconnector
 	// BcryptCost defaults to 12; tests lower it to stay fast.
 	BcryptCost int
+	// PerAccount throttles credential guesses per e-mail address (whatever
+	// the client IP). Nil disables it.
+	PerAccount *ratelimit.Limiter
 }
 
 func NewService(deps Dependencies) *Service {
@@ -91,6 +97,7 @@ func NewService(deps Dependencies) *Service {
 		publisher:  deps.Publisher,
 		disconnect: deps.Disconnect,
 		bcryptCost: cost,
+		perAccount: deps.PerAccount,
 		now:        time.Now,
 	}
 }
@@ -145,6 +152,9 @@ func (s *Service) Register(ctx context.Context, email, password, userAgent, ipAd
 }
 
 func (s *Service) Login(ctx context.Context, email, password, userAgent, ipAddress string) (Tokens, User, error) {
+	if err := s.allowAccountAttempt(NormalizeEmail(email)); err != nil {
+		return Tokens{}, User{}, err
+	}
 	stored, err := s.repo.GetUserAuthByEmail(ctx, NormalizeEmail(email))
 	if err != nil {
 		if errors.Is(err, ErrRepositoryNotFound) {
@@ -189,7 +199,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, userAgent, ipAddres
 	if err != nil {
 		return Tokens{}, User{}, err
 	}
-	rotated, err := s.repo.RotateSessionToken(ctx, session.ID, hashToken(refreshSecret), userAgent, ipAddress, s.now().Add(refreshTokenTTL))
+	rotated, err := s.repo.RotateSessionToken(ctx, session.ID, hashToken(refreshToken), hashToken(refreshSecret), userAgent, ipAddress, s.now().Add(refreshTokenTTL))
 	if err != nil {
 		if errors.Is(err, ErrRepositorySessionGone) {
 			return Tokens{}, User{}, ErrInvalidRefreshToken
@@ -205,9 +215,13 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, userAgent, ipAddres
 }
 
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
-	err := s.repo.RevokeSessionByTokenHash(ctx, hashToken(refreshToken))
+	userID, err := s.repo.RevokeSessionByTokenHash(ctx, hashToken(refreshToken))
 	if err != nil && !errors.Is(err, ErrRepositorySessionGone) {
 		return err
+	}
+	if userID != "" {
+		// Close live sockets now; other devices reconnect with their own session.
+		s.disconnect.DisconnectUser(userID)
 	}
 	return nil
 }
@@ -249,18 +263,23 @@ func (s *Service) ForgotPassword(ctx context.Context, email string) error {
 		return err
 	}
 
-	err = s.mailer.Send(ctx, mailer.Message{
+	msg := mailer.Message{
 		To:      normalized,
 		Subject: "Lueur — votre code de réinitialisation",
 		Body: fmt.Sprintf(
 			"Bonjour,\n\nVotre code de réinitialisation est : %s\nIl expire dans 30 minutes.\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.",
 			code,
 		),
-	})
-	if err != nil {
-		// The request itself is valid; log the delivery failure for operators.
-		log.Printf(`{"event":"password_reset_mail_failed","error":%q}`, err.Error())
 	}
+	// Delivered in the background so the response time does not reveal
+	// whether the address has an account.
+	go func() {
+		sendCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.mailer.Send(sendCtx, msg); err != nil {
+			log.Printf(`{"event":"password_reset_mail_failed","error":%q}`, err.Error())
+		}
+	}()
 	return nil
 }
 
@@ -268,6 +287,9 @@ func (s *Service) ForgotPassword(ctx context.Context, email string) error {
 // revokes every session and opens a fresh one.
 func (s *Service) ResetPassword(ctx context.Context, email, code, password, userAgent, ipAddress string) (Tokens, User, error) {
 	if err := ValidatePassword(password); err != nil {
+		return Tokens{}, User{}, err
+	}
+	if err := s.allowAccountAttempt(NormalizeEmail(email)); err != nil {
 		return Tokens{}, User{}, err
 	}
 	stored, err := s.repo.GetUserAuthByEmail(ctx, NormalizeEmail(email))
@@ -278,20 +300,16 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, password, user
 		return Tokens{}, User{}, err
 	}
 
-	reset, err := s.repo.GetActivePasswordReset(ctx, stored.User.ID)
+	// The attempt is reserved atomically *before* comparing, so parallel
+	// guesses can never exceed maxResetAttempts per code.
+	reset, err := s.repo.ReserveResetAttempt(ctx, stored.User.ID, maxResetAttempts)
 	if err != nil {
 		if errors.Is(err, ErrRepositoryNotFound) {
 			return Tokens{}, User{}, ErrInvalidResetCode
 		}
 		return Tokens{}, User{}, err
 	}
-	if reset.Attempts >= maxResetAttempts {
-		return Tokens{}, User{}, ErrInvalidResetCode
-	}
 	if !hmac.Equal([]byte(reset.CodeHash), []byte(s.hashResetCode(stored.User.ID, code))) {
-		if err := s.repo.IncrementResetAttempts(ctx, reset.ID); err != nil {
-			return Tokens{}, User{}, err
-		}
 		return Tokens{}, User{}, ErrInvalidResetCode
 	}
 
@@ -426,6 +444,17 @@ func ValidEmail(email string) bool {
 	}
 	at := strings.LastIndex(email, "@")
 	return at > 0 && strings.Contains(email[at+1:], ".")
+}
+
+// allowAccountAttempt applies the per-account limiter (login, recovery).
+func (s *Service) allowAccountAttempt(email string) error {
+	if s.perAccount == nil {
+		return nil
+	}
+	if ok, _ := s.perAccount.Allow("account:" + email); !ok {
+		return ErrTooManyAttempts
+	}
+	return nil
 }
 
 // NormalizeEmail trims and lower-cases an e-mail address.

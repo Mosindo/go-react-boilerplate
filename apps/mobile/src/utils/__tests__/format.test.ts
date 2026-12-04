@@ -3,7 +3,7 @@ import { distanceLabel, relativeTime, shortTimestamp } from "../format";
 describe("format", () => {
   it("never shows a precise distance", () => {
     expect(distanceLabel(null)).toBeNull();
-    expect(distanceLabel(2)).toBe("À moins de 2 km");
+    expect(distanceLabel(5)).toBe("À moins de 5 km");
     expect(distanceLabel(15)).toBe("À 15 km");
   });
 

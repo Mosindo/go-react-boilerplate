@@ -31,6 +31,11 @@ func NewPGRepository(dbPool *pgxpool.Pool) *PGRepository {
 
 // blockTx records the block and ends any active match (and its conversation).
 func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (*matching.Match, error) {
+	// Same pair lock as swipes: a block can never interleave with a
+	// concurrent like that would otherwise create a match afterwards.
+	if err := matching.LockPair(ctx, tx, blockerID, blockedID); err != nil {
+		return nil, err
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, blockedID).Scan(&exists); err != nil {
 		return nil, err

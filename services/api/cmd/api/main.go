@@ -130,6 +130,11 @@ func setupRouter(d Deps) (*gin.Engine, error) {
 	notificationsService := notificationsfeature.NewService(notificationsfeature.NewPGRepository(d.Pool), d.Hub)
 	profilesService := profilesfeature.NewService(profilesfeature.NewPGRepository(d.Pool), signer)
 
+	var perAccount *ratelimit.Limiter
+	if !d.Limits.Disabled {
+		// 10 credential attempts per e-mail per 15 minutes, whatever the IP.
+		perAccount = ratelimit.New(10, 15*time.Minute)
+	}
 	authService := authfeature.NewService(authfeature.Dependencies{
 		Repo:       authfeature.NewPGRepository(d.Pool),
 		JWTSecret:  jwtSecret,
@@ -138,13 +143,14 @@ func setupRouter(d Deps) (*gin.Engine, error) {
 		Publisher:  d.Hub,
 		Disconnect: d.Hub,
 		BcryptCost: d.BcryptCost,
+		PerAccount: perAccount,
 	})
 	requireUser := middleware.RequireUser(jwtSecret, authService)
 
 	r.GET("/health", platformhandlers.NewHealthHandler(d.Pool))
 
 	authfeature.RegisterRoutes(r, authfeature.NewHandler(authService), requireUser, d.Limits)
-	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser)
+	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser, d.Limits)
 	photosfeature.RegisterRoutes(r, photosfeature.NewHandler(
 		photosfeature.NewService(photosfeature.NewPGRepository(d.Pool), d.Store, signer, d.Config.MaxUploadBytes),
 	), requireUser, d.Limits)

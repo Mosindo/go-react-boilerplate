@@ -49,6 +49,8 @@ func (h *Handler) Login(c *gin.Context) {
 		h.writeSession(c, http.StatusOK, tokens, user)
 	case errors.Is(err, ErrInvalidCredentials):
 		httpx.Fail(c, http.StatusUnauthorized, "invalid_credentials", "E-mail ou mot de passe incorrect.", err)
+	case errors.Is(err, ErrTooManyAttempts):
+		httpx.Fail(c, http.StatusTooManyRequests, "rate_limited", "Trop de tentatives sur ce compte. Réessayez plus tard.", err)
 	case errors.Is(err, ErrAccountSuspended):
 		httpx.Fail(c, http.StatusForbidden, "account_suspended", "Ce compte est suspendu.", err)
 	default:
@@ -119,6 +121,8 @@ func (h *Handler) ResetPassword(c *gin.Context) {
 		h.writeSession(c, http.StatusOK, tokens, user)
 	case errors.Is(err, ErrWeakPassword):
 		httpx.BadRequest(c, "weak_password", weakPasswordMessage)
+	case errors.Is(err, ErrTooManyAttempts):
+		httpx.Fail(c, http.StatusTooManyRequests, "rate_limited", "Trop de tentatives sur ce compte. Réessayez plus tard.", err)
 	case errors.Is(err, ErrInvalidResetCode):
 		httpx.BadRequest(c, "invalid_reset_code", "Code invalide ou expiré.")
 	case errors.Is(err, ErrAccountSuspended):

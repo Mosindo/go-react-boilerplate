@@ -50,13 +50,12 @@ type Repository interface {
 	GetUserByID(ctx context.Context, userID string) (User, error)
 	CreateSession(ctx context.Context, userID, tokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error)
-	RotateSessionToken(ctx context.Context, sessionID, nextTokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
-	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error
+	RotateSessionToken(ctx context.Context, sessionID, currentTokenHash, nextTokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
+	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (userID string, err error)
 	ValidateSession(ctx context.Context, userID, sessionID string) error
 	RecentResetExists(ctx context.Context, userID string, since time.Time) (bool, error)
 	CreatePasswordReset(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
-	GetActivePasswordReset(ctx context.Context, userID string) (StoredReset, error)
-	IncrementResetAttempts(ctx context.Context, resetID string) error
+	ReserveResetAttempt(ctx context.Context, userID string, maxAttempts int) (StoredReset, error)
 	CompletePasswordReset(ctx context.Context, userID, resetID, passwordHash string) error
 	AccountFootprint(ctx context.Context, userID string) (AccountFootprint, error)
 	DeleteUser(ctx context.Context, userID string) error
@@ -163,7 +162,9 @@ func (r *PGRepository) GetActiveSessionByTokenHash(ctx context.Context, tokenHas
 	return session, err
 }
 
-func (r *PGRepository) RotateSessionToken(ctx context.Context, sessionID, nextTokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error) {
+// RotateSessionToken only succeeds for the presented token: two concurrent
+// refreshes with the same token cannot both obtain a new one.
+func (r *PGRepository) RotateSessionToken(ctx context.Context, sessionID, currentTokenHash, nextTokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error) {
 	var session StoredSession
 	err := r.dbPool.QueryRow(ctx, `
 		UPDATE sessions
@@ -173,27 +174,27 @@ func (r *PGRepository) RotateSessionToken(ctx context.Context, sessionID, nextTo
 		    expires_at = $5,
 		    last_used_at = NOW()
 		WHERE id = $1
+		  AND token_hash = $6
 		  AND revoked_at IS NULL
 		RETURNING id, user_id
-	`, sessionID, nextTokenHash, truncate(userAgent, 300), nullableIP(ipAddress), expiresAt).Scan(&session.ID, &session.UserID)
+	`, sessionID, nextTokenHash, truncate(userAgent, 300), nullableIP(ipAddress), expiresAt, currentTokenHash).Scan(&session.ID, &session.UserID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StoredSession{}, ErrRepositorySessionGone
 	}
 	return session, err
 }
 
-func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error {
-	tag, err := r.dbPool.Exec(ctx, `
+func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (string, error) {
+	var userID string
+	err := r.dbPool.QueryRow(ctx, `
 		UPDATE sessions SET revoked_at = NOW()
 		WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash)
-	if err != nil {
-		return err
+		RETURNING user_id
+	`, tokenHash).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrRepositorySessionGone
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrRepositorySessionGone
-	}
-	return nil
+	return userID, err
 }
 
 // ValidateSession is called on every authenticated request. It also refreshes
@@ -255,24 +256,25 @@ func (r *PGRepository) CreatePasswordReset(ctx context.Context, userID, codeHash
 	return tx.Commit(ctx)
 }
 
-func (r *PGRepository) GetActivePasswordReset(ctx context.Context, userID string) (StoredReset, error) {
+// ReserveResetAttempt atomically consumes one attempt on the latest active
+// code and returns it, or ErrRepositoryNotFound when none is left.
+func (r *PGRepository) ReserveResetAttempt(ctx context.Context, userID string, maxAttempts int) (StoredReset, error) {
 	var reset StoredReset
 	err := r.dbPool.QueryRow(ctx, `
-		SELECT id, code_hash, attempts
-		FROM password_resets
-		WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
-		ORDER BY created_at DESC
-		LIMIT 1
-	`, userID).Scan(&reset.ID, &reset.CodeHash, &reset.Attempts)
+		UPDATE password_resets SET attempts = attempts + 1
+		WHERE id = (
+			SELECT id FROM password_resets
+			WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
+			ORDER BY created_at DESC
+			LIMIT 1
+		)
+		AND attempts < $2
+		RETURNING id, code_hash, attempts
+	`, userID, maxAttempts).Scan(&reset.ID, &reset.CodeHash, &reset.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StoredReset{}, ErrRepositoryNotFound
 	}
 	return reset, err
-}
-
-func (r *PGRepository) IncrementResetAttempts(ctx context.Context, resetID string) error {
-	_, err := r.dbPool.Exec(ctx, `UPDATE password_resets SET attempts = attempts + 1 WHERE id = $1`, resetID)
-	return err
 }
 
 // CompletePasswordReset updates the hash, consumes the code and revokes every

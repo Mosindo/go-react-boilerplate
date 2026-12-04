@@ -27,9 +27,11 @@ const (
 	maxLongSide   = 1600
 	minShortSide  = 200
 	maxSourceSide = 10000
-	maxPixels     = 50_000_000
+	maxPixels     = 24_000_000
 	jpegQuality   = 82
 )
+
+var decodeSlots = make(chan struct{}, 2)
 
 // Processed is a sanitised JPEG ready to store.
 type Processed struct {
@@ -67,6 +69,9 @@ func ProcessImage(r io.Reader, maxBytes int64) (Processed, error) {
 		return Processed{}, ErrImageTooSmall
 	}
 
+	// Full decodes are memory-heavy: allow only two at a time per process.
+	decodeSlots <- struct{}{}
+	defer func() { <-decodeSlots }()
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return Processed{}, ErrInvalidImage

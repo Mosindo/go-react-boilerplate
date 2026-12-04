@@ -62,6 +62,11 @@ const conversationSQL = `
 		LIMIT 1
 	) lm ON TRUE
 	WHERE me.user_id = $1
+	  AND NOT EXISTS (
+	    SELECT 1 FROM blocks b
+	    WHERE (b.blocker_id = me.user_id AND b.blocked_id = other.user_id)
+	       OR (b.blocker_id = other.user_id AND b.blocked_id = me.user_id)
+	  )
 `
 
 func scanConversation(row pgx.Row) (Conversation, string, error) {
@@ -129,6 +134,11 @@ func membership(ctx context.Context, q pgx.Tx, userID, conversationID string) (c
 		JOIN matches m ON m.id = c.match_id AND m.unmatched_at IS NULL
 		JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> me.user_id
 		WHERE me.conversation_id = $1 AND me.user_id = $2
+		  AND NOT EXISTS (
+		    SELECT 1 FROM blocks b
+		    WHERE (b.blocker_id = me.user_id AND b.blocked_id = other.user_id)
+		       OR (b.blocker_id = other.user_id AND b.blocked_id = me.user_id)
+		  )
 		FOR SHARE OF c
 	`, conversationID, userID).Scan(&clearedAt, &peerID)
 	if errors.Is(err, pgx.ErrNoRows) {

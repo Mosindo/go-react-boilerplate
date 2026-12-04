@@ -66,6 +66,23 @@ func (h *Hub) Register(c *Client) {
 	set[c] = struct{}{}
 }
 
+// RegisterLimited registers c unless the user already has max connections;
+// the check and insert are atomic.
+func (h *Hub) RegisterLimited(c *Client, max int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set, ok := h.clients[c.UserID]
+	if !ok {
+		set = make(map[*Client]struct{})
+		h.clients[c.UserID] = set
+	}
+	if len(set) >= max {
+		return false
+	}
+	set[c] = struct{}{}
+	return true
+}
+
 func (h *Hub) Unregister(c *Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

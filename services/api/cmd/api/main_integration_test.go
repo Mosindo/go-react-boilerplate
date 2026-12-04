@@ -108,8 +108,19 @@ func TestPasswordRecoveryLocksAfterTooManyAttempts(t *testing.T) {
 	if code == wrong {
 		wrong = "654321"
 	}
-	for i := 0; i < 5; i++ {
-		env.expect(http.MethodPost, "/auth/password/reset", "", map[string]string{"email": s.Email, "code": wrong, "password": "NewPassword9"}, http.StatusBadRequest)
+	// 20 parallel wrong guesses: the attempt budget (5) must hold anyway.
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			env.do(http.MethodPost, "/auth/password/reset", "", map[string]string{"email": s.Email, "code": wrong, "password": "NewPassword9"})
+		}()
+	}
+	wg.Wait()
+	var attempts int
+	if err := env.pool.QueryRow(context.Background(), `SELECT attempts FROM password_resets WHERE user_id = $1 AND used_at IS NULL`, s.ID).Scan(&attempts); err != nil || attempts != 5 {
+		t.Fatalf("attempts must be capped at 5, got %d (%v)", attempts, err)
 	}
 	// Even the right code is refused once the attempt budget is spent.
 	env.expect(http.MethodPost, "/auth/password/reset", "", map[string]string{"email": s.Email, "code": code, "password": "NewPassword9"}, http.StatusBadRequest)
@@ -344,6 +355,12 @@ func TestDiscoveryRespectsMutualPreferences(t *testing.T) {
 	env.expect(http.MethodGet, "/profiles/"+bob.ID, alice.AccessToken, nil, http.StatusOK).decode(t, &card)
 	if card.DistanceKm != nil {
 		t.Fatal("distance must be hidden when showDistance is false")
+	}
+	// Distances beyond the viewer's own search radius are never disclosed.
+	var far publicProfile
+	env.expect(http.MethodGet, "/profiles/"+dan.ID, alice.AccessToken, nil, http.StatusOK).decode(t, &far)
+	if far.DistanceKm != nil {
+		t.Fatalf("distance beyond the search radius must be hidden, got %v", *far.DistanceKm)
 	}
 
 	// Passing removes the profile for good; it never comes back.

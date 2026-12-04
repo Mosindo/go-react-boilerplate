@@ -208,10 +208,12 @@ func (r *PGRepository) LoadCards(ctx context.Context, viewerID string, userIDs [
 	rows, err := r.dbPool.Query(ctx, `
 		SELECT p.user_id, p.first_name, p.birthdate, p.gender, p.bio, p.job_title, p.city, u.is_demo,
 		       CASE WHEN p.show_distance AND v.latitude IS NOT NULL AND p.latitude IS NOT NULL
+		             AND `+DistanceSQL+` <= COALESCE(vp.max_distance_km, 50)
 		            THEN `+DistanceSQL+` END AS distance_km
 		FROM profiles p
 		JOIN users u ON u.id = p.user_id
 		LEFT JOIN profiles v ON v.user_id = $1
+		LEFT JOIN preferences vp ON vp.user_id = $1
 		WHERE p.user_id = ANY($2::uuid[])
 	`, viewerID, userIDs)
 	if err != nil {

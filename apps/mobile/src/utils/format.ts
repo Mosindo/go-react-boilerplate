@@ -16,8 +16,8 @@ export function distanceLabel(km: number | null | undefined): string | null {
   if (km === null || km === undefined) {
     return null;
   }
-  if (km <= 2) {
-    return "À moins de 2 km";
+  if (km <= 5) {
+    return "À moins de 5 km";
   }
   return `À ${km} km`;
 }
