@@ -50,6 +50,8 @@ pnpm-debug.log*
 *.pid.lock
 docker-data/
 
-# Mobile e2e runtime artifacts
-apps/mobile/.e2e/
 
+
+# Mobile e2e artifacts and web export
+apps/mobile/e2e/artifacts/
+apps/mobile/dist/
