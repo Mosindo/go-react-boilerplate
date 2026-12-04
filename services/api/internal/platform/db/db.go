@@ -3,9 +3,11 @@ package db
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,33 +60,96 @@ func ConnectWithRetry(ctx context.Context, databaseURL string, maxWait, retryInt
 	}
 }
 
+// RunMigrations applies every embedded migration that has not been applied yet,
+// in lexical order, each inside its own transaction. A transaction-scoped
+// advisory lock serialises concurrent API instances booting at the same time.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	files, err := migrationFiles()
 	if err != nil {
-		return fmt.Errorf("read embedded migrations: %w", err)
+		return err
 	}
 
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	if err := ensureNoLegacySchema(ctx, pool); err != nil {
+		return err
+	}
+
+	for _, file := range files {
+		if err := applyMigration(ctx, pool, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrationFiles() ([]string, error) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded migrations: %w", err)
+	}
 	var files []string
 	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if len(name) > 4 && name[len(name)-4:] == ".sql" {
-			files = append(files, "migrations/"+name)
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			files = append(files, e.Name())
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
 
-	for _, file := range files {
-		sqlBytes, err := migrationsFS.ReadFile(file)
-		if err != nil {
-			return fmt.Errorf("read embedded migration %s: %w", file, err)
-		}
-		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
-			return fmt.Errorf("exec migration %s: %w", file, err)
-		}
+// ensureNoLegacySchema refuses to run on a database created by the previous
+// boilerplate schema (untracked migrations), which is incompatible.
+func ensureNoLegacySchema(ctx context.Context, pool *pgxpool.Pool) error {
+	var legacy bool
+	err := pool.QueryRow(ctx, `
+		SELECT to_regclass('public.organizations') IS NOT NULL
+		   AND NOT EXISTS (SELECT 1 FROM schema_migrations)
+	`).Scan(&legacy)
+	if err != nil {
+		return fmt.Errorf("inspect schema: %w", err)
+	}
+	if legacy {
+		return errors.New("legacy boilerplate schema detected: reset the database (docker compose down -v) before starting this version")
+	}
+	return nil
+}
+
+func applyMigration(ctx context.Context, pool *pgxpool.Pool, name string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin migration %s: %w", name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(727274)`); err != nil {
+		return fmt.Errorf("lock migrations: %w", err)
 	}
 
-	return nil
+	var applied bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&applied); err != nil {
+		return fmt.Errorf("check migration %s: %w", name, err)
+	}
+	if applied {
+		return nil
+	}
+
+	sqlBytes, err := migrationsFS.ReadFile("migrations/" + name)
+	if err != nil {
+		return fmt.Errorf("read embedded migration %s: %w", name, err)
+	}
+	if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
+		return fmt.Errorf("exec migration %s: %w", name, err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, name); err != nil {
+		return fmt.Errorf("record migration %s: %w", name, err)
+	}
+	return tx.Commit(ctx)
 }
