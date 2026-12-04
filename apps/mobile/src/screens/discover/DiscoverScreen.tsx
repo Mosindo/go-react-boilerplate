@@ -22,10 +22,13 @@ export default function DiscoverScreen() {
   const showMatch = useShowMatch();
   const deck = useRef<SwipeDeckHandle>(null);
   const [queue, setQueue] = useState<PublicProfile[]>([]);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
   const { user } = useAuth();
   const handled = useRef(swipedSet(user?.id ?? "anonymous"));
 
   const discovery = useQuery({ queryKey: queryKeys.discovery, queryFn: () => fetchDiscovery(10), staleTime: 0 });
+  const refetchDiscovery = discovery.refetch;
 
   // Merge freshly fetched candidates into the local queue (no duplicates).
   useEffect(() => {
@@ -37,17 +40,11 @@ export default function DiscoverScreen() {
     });
   }, [discovery.data]);
 
-  // Prefetch the next batch before running out.
-  useEffect(() => {
-    if (queue.length <= 2 && !discovery.isFetching && discovery.data && discovery.data.length > 0) {
-      void discovery.refetch();
-    }
-  }, [queue.length, discovery]);
-
   const onSwipe = useCallback(
     async (profile: PublicProfile, direction: SwipeDirection) => {
       handled.current.add(profile.id);
-      setQueue((current) => current.filter((p) => p.id !== profile.id));
+      const remaining = queue.filter((p) => p.id !== profile.id);
+      setQueue(remaining);
       try {
         const result = await swipe(profile.id, direction);
         if (result.matched && result.match) {
@@ -59,8 +56,13 @@ export default function DiscoverScreen() {
           toast.show(errorMessage(error, "Action non enregistrée."), "error");
         }
       }
+      // Fetch the next batch once the swipe is recorded (so the server
+      // excludes it) and only when the deck is about to run out.
+      if (remaining.length <= 2) {
+        void refetchDiscovery();
+      }
     },
-    [queryClient, showMatch, toast]
+    [queue, queryClient, refetchDiscovery, showMatch, toast]
   );
 
   const openProfile = (profile: PublicProfile) =>
@@ -69,10 +71,16 @@ export default function DiscoverScreen() {
   // Likes/passes made from the profile detail screen are reflected on return.
   useEffect(() => {
     const unsubscribe = navigation.addListener("focus", () => {
-      setQueue((current) => current.filter((p) => !handled.current.has(p.id)));
+      const stale = queueRef.current.some((p) => handled.current.has(p.id));
+      if (!stale) return;
+      const remaining = queueRef.current.filter((p) => !handled.current.has(p.id));
+      setQueue(remaining);
+      if (remaining.length <= 2) {
+        void refetchDiscovery();
+      }
     });
     return unsubscribe;
-  }, [navigation]);
+  }, [navigation, refetchDiscovery]);
 
   let body: React.ReactNode;
   if (discovery.isPending && queue.length === 0) {

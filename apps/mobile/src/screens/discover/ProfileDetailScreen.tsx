@@ -150,13 +150,15 @@ export default function ProfileDetailScreen({ navigation, route }: AppScreenProp
               color="#fff"
               background="rgba(0,0,0,0.35)"
             />
-            <IconButton
-              icon="ellipsis-horizontal"
-              label="Plus d'options"
-              onPress={() => setMenu(true)}
-              color="#fff"
-              background="rgba(0,0,0,0.35)"
-            />
+            {userId !== user?.id ? (
+              <IconButton
+                icon="ellipsis-horizontal"
+                label="Plus d'options"
+                onPress={() => setMenu(true)}
+                color="#fff"
+                background="rgba(0,0,0,0.35)"
+              />
+            ) : null}
           </View>
         </View>
 
