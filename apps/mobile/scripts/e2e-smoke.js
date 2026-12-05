@@ -1,132 +1,78 @@
-/* eslint-disable no-console */
-const API_BASE_URL = process.env.MOBILE_E2E_API_URL || process.env.EXPO_PUBLIC_API_URL || "http://localhost:18080";
-const PASSWORD = "Password123";
-
-function uniqueEmail(prefix) {
-  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 100000)}@boilerplate.test`;
-}
-
-async function request(path, init = {}) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init.headers || {})
-    }
-  });
-
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  return { status: response.status, ok: response.ok, payload };
-}
-
-function assert(condition, message) {
-  if (!condition) {
-    throw new Error(message);
-  }
-}
-
-async function register(email) {
-  const res = await request("/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ email, password: PASSWORD })
-  });
-  assert(res.status === 201, `register failed for ${email}: ${res.status} ${JSON.stringify(res.payload)}`);
-  return res.payload;
-}
+// API-level critical path: register -> profile -> discovery -> like -> match
+// -> chat -> read -> notifications -> block. Usage: npm run e2e:smoke
+const { API_URL, assert, expectStatus, register, onboard, randomSpot } = require("../e2e/support/api");
 
 async function main() {
-  console.log(`[e2e-smoke] API: ${API_BASE_URL}`);
+  console.log(`[smoke] API ${API_URL}`);
+  await expectStatus(200, "/health");
 
-  const email1 = uniqueEmail("mobile_e2e_a");
-  const email2 = uniqueEmail("mobile_e2e_b");
+  const spot = randomSpot();
+  const alice = await register("smoke_alice");
+  const bruno = await register("smoke_bruno");
+  await onboard(alice, { firstName: "Alice", gender: "woman", interestedIn: ["man"], age: 29, ...spot, seed: 1 });
+  await onboard(bruno, {
+    firstName: "Bruno",
+    gender: "man",
+    interestedIn: ["woman"],
+    age: 31,
+    latitude: spot.latitude + 0.01,
+    longitude: spot.longitude,
+    seed: 2
+  });
+  console.log("[smoke] two profiles onboarded");
 
-  const auth1 = await register(email1);
-  const auth2 = await register(email2);
-  assert(auth1?.token && auth2?.token, "expected tokens after register");
+  const { candidates } = await expectStatus(200, "/discovery/candidates", { token: alice.token });
+  assert(
+    candidates.some((c) => c.userId === bruno.id),
+    "Bruno should be suggested to Alice"
+  );
+  assert(!JSON.stringify(candidates).includes("latitude"), "coordinates must never leak");
 
-  const login1 = await request("/auth/login", {
+  const first = await expectStatus(200, "/swipes", {
     method: "POST",
-    body: JSON.stringify({ email: email1, password: PASSWORD })
+    token: alice.token,
+    body: { targetUserId: bruno.id, action: "like" }
   });
-  assert(login1.status === 200, `login failed: ${login1.status} ${JSON.stringify(login1.payload)}`);
-  assert(login1.payload?.user?.id === auth1.user.id, "login user mismatch");
-
-  const users = await request("/users", {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(users.status === 200, `users failed: ${users.status}`);
-  const seesUser2 = Array.isArray(users.payload?.users) && users.payload.users.some((u) => u.id === auth2.user.id);
-  assert(seesUser2, "users list should include second user");
-
-  const createPost = await request("/posts", {
+  assert(!first.matched, "a single like must not match");
+  const second = await expectStatus(200, "/swipes", {
     method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` },
-    body: JSON.stringify({ title: "Smoke post", body: "Validating the generic post feed." })
+    token: bruno.token,
+    body: { targetUserId: alice.id, action: "like" }
   });
-  assert(createPost.status === 201, `create post failed: ${createPost.status}`);
+  assert(second.matched && second.match.conversationId, "reciprocal like must match");
+  const conversationId = second.match.conversationId;
+  console.log("[smoke] match created");
 
-  const listPosts = await request("/posts", {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(listPosts.status === 200, `list posts failed: ${listPosts.status}`);
-  const seesNewPost =
-    Array.isArray(listPosts.payload?.posts) && listPosts.payload.posts.some((post) => post.id === createPost.payload?.id);
-  assert(seesNewPost, "posts list should include created post");
-
-  const send = await request(`/chats/${auth2.user.id}/messages`, {
+  await expectStatus(201, `/conversations/${conversationId}/messages`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` },
-    body: JSON.stringify({ content: "hello from mobile e2e smoke" })
+    token: bruno.token,
+    body: { body: "Salut Alice !" }
   });
-  assert(send.status === 201, `send message failed: ${send.status}`);
+  const list = await expectStatus(200, "/conversations", { token: alice.token });
+  assert(list.conversations[0].unreadCount === 1, "Alice should have one unread message");
+  const page = await expectStatus(200, `/conversations/${conversationId}/messages`, { token: alice.token });
+  assert(page.messages[0].body === "Salut Alice !", "message should be readable by Alice");
+  await expectStatus(204, `/conversations/${conversationId}/read`, { method: "POST", token: alice.token });
+  console.log("[smoke] chat send/read ok");
 
-  const listMessages = await request(`/chats/${auth2.user.id}/messages`, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(listMessages.status === 200, `list messages failed: ${listMessages.status}`);
-  assert(Array.isArray(listMessages.payload?.messages) && listMessages.payload.messages.length > 0, "messages should not be empty");
+  const notifs = await expectStatus(200, "/notifications", { token: alice.token });
+  assert(
+    notifs.notifications.some((n) => n.type === "match"),
+    "Alice should have a match notification"
+  );
+  await expectStatus(204, "/notifications/read-all", { method: "POST", token: alice.token });
 
-  const createNotification = await request("/notifications", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` },
-    body: JSON.stringify({
-      type: "system",
-      title: "Smoke notification",
-      body: "Validating the generic notification flow."
-    })
-  });
-  assert(createNotification.status === 201, `create notification failed: ${createNotification.status}`);
+  await expectStatus(204, "/blocks", { method: "POST", token: alice.token, body: { userId: bruno.id } });
+  await expectStatus(404, `/conversations/${conversationId}/messages`, { token: bruno.token });
+  console.log("[smoke] block ok");
 
-  const listNotifications = await request("/notifications", {
-    method: "GET",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(listNotifications.status === 200, `list notifications failed: ${listNotifications.status}`);
-  const seesNotification =
-    Array.isArray(listNotifications.payload?.notifications) &&
-    listNotifications.payload.notifications.some((item) => item.id === createNotification.payload?.id);
-  assert(seesNotification, "notifications list should include created notification");
-
-  const markRead = await request(`/notifications/${createNotification.payload.id}/read`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${auth1.token}` }
-  });
-  assert(markRead.status === 200, `mark notification read failed: ${markRead.status}`);
-  assert(markRead.payload?.isRead === true, "notification should be marked as read");
-
-  console.log("[e2e-smoke] PASS register/login/users/posts/chat/notifications");
+  for (const u of [alice, bruno]) {
+    await expectStatus(204, "/me", { method: "DELETE", token: u.token, body: { password: "Password123" } });
+  }
+  console.log("[smoke] PASS");
 }
 
-main().catch((err) => {
-  console.error(`[e2e-smoke] FAIL ${err instanceof Error ? err.message : String(err)}`);
+main().catch((error) => {
+  console.error(`[smoke] FAIL: ${error.message}`);
   process.exit(1);
 });
