@@ -137,9 +137,12 @@ function SignedIn() {
 }
 
 export function RootNavigator() {
-  const { status, user } = useAuth();
+  const { status, user, retry } = useAuth();
   if (status === "booting") {
     return <LoadingState label="Braise s'allume…" />;
+  }
+  if (status === "offline") {
+    return <ErrorState message="Impossible de joindre Braise. Vérifiez votre connexion." onRetry={retry} />;
   }
   return (
     <NavigationContainer theme={theme}>

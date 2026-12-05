@@ -1,12 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo } from "react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { ApiError } from "../api/client";
 import { authApi } from "../api/endpoints";
 import { clearSession, getSessionTokens, restoreSession, setSessionTokens, useSessionState } from "../api/session";
 import type { AccountUser, AuthSession } from "../api/types";
 import { queryClient, queryKeys } from "./queryClient";
 
 type AuthContextValue = {
-  status: "booting" | "signedOut" | "signedIn";
+  /** "offline": a session exists but the API could not be reached to confirm it. */
+  status: "booting" | "offline" | "signedOut" | "signedIn";
+  retry: () => void;
   user: AccountUser | null;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
@@ -31,13 +34,14 @@ function AuthProviderInner({ children }: { children: React.ReactNode }) {
     staleTime: Infinity
   });
 
-  // A failing /me after the client already tried a refresh means the
-  // stored session is unusable.
+  // A 401 on /me after the client already tried a refresh means the stored
+  // session is unusable. Network errors keep the session (offline start).
+  const authRejected = accountQuery.error instanceof ApiError && accountQuery.error.status === 401;
   useEffect(() => {
-    if (accountQuery.isError && session.tokens) {
+    if (authRejected && session.tokens) {
       void clearSession();
     }
-  }, [accountQuery.isError, session.tokens]);
+  }, [authRejected, session.tokens]);
 
   const applySession = useCallback(async (auth: AuthSession) => {
     queryClient.clear();
@@ -73,11 +77,16 @@ function AuthProviderInner({ children }: { children: React.ReactNode }) {
     status = "booting";
   } else if (session.tokens && accountQuery.data) {
     status = "signedIn";
+  } else if (session.tokens && accountQuery.isError && !authRejected) {
+    status = "offline";
   }
 
+  const { refetch } = accountQuery;
+  const retry = useCallback(() => void refetch(), [refetch]);
+
   const value = useMemo<AuthContextValue>(
-    () => ({ status, user: accountQuery.data ?? null, signIn, signUp, signOut, forgetSession }),
-    [status, accountQuery.data, signIn, signUp, signOut, forgetSession]
+    () => ({ status, retry, user: accountQuery.data ?? null, signIn, signUp, signOut, forgetSession }),
+    [status, retry, accountQuery.data, signIn, signUp, signOut, forgetSession]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

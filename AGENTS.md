@@ -1,30 +1,33 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Braise
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is **Braise**, a 100% free dating application built on the former `go-react-saas` boilerplate (the founder explicitly requested the dating product).
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+A dating app where two people can sign up, build a profile, discover compatible
+people nearby, like or pass, match on mutual interest, chat in real time, receive
+notifications, manage preferences and privacy, block or report someone, and
+delete their account.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+Non-negotiable: the app is entirely free. No subscription, paywall, paid boost,
+artificial like limit, locked essential feature or mandatory ads.
+Rate limits exist only to stop abuse and must stay far above normal usage.
 
-Core reusable modules:
+Keep `internal/platform` domain-agnostic; product language belongs in `internal/features` and the mobile app.
+
+Core modules:
 - auth
-- users
-- posts
-- comments
+- profiles
+- photos
+- discovery
+- matching
 - chat
+- safety (blocks, reports)
 - notifications
-- files
+- realtime
 
 ---
 
@@ -63,14 +66,17 @@ Target structure:
   - `middleware/`
   - `logger/`
   - `errors/`
+  - `httpx/`, `storage/`, `imaging/`, `geo/`, `mailer/`, `realtime/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
+  - `realtime/`
 
 Each feature should contain:
 - `handler.go`
@@ -109,7 +115,14 @@ User input:
 - Strict validation
 - Trim and normalize email
 - Validate pagination, filters, and sort inputs
-- Validate file metadata and upload constraints
+- Validate uploads by content (sniffed type, size, dimensions) and re-encode images
+- Age >= 18, checked server-side; birthdate is immutable once set
+
+Privacy:
+- Never return coordinates, emails or birthdates of other members
+- Store coordinates coarsened (~1 km); expose approximate distances only
+- Serve media only through signed, expiring URLs
+- Non-members of a conversation get 404 on every conversation endpoint
 
 Secrets:
 - Never hardcode secrets
@@ -117,6 +130,7 @@ Secrets:
   - `DATABASE_URL`
   - `JWT_SECRET`
   - `PORT` (default `8080`)
+  - `APP_ENV`, `UPLOAD_DIR`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`, `SMTP_*` (see `.env.example`)
 
 ---
 
@@ -129,13 +143,13 @@ Secrets:
 - Keep common API paths O(n) over page size
 
 Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `users.email` (unique)
+- `swipes (swiper_id, target_id)` (PK) and `swipes (target_id, swiper_id) WHERE action = 'like'`
+- `matches (user_low_id, user_high_id)` (unique)
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)` (unique)
 
 ---
 
@@ -143,20 +157,22 @@ Required indexes:
 
 Before any backend delivery:
 
-- `gofmt ./...`
-- `go test ./...`
-- `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- `gofmt -l .` (empty)
+- `go vet ./...`
+- `go test ./...` with `DATABASE_URL_TEST` set so integration tests run
+- `go build ./cmd/api ./cmd/seed`
+- Frontend/API changes must also keep `npm ci`, `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test` healthy in `apps/mobile`
 
 If tests fail: fix them before continuing.
 
 Integration tests to keep healthy:
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth (`/auth/*`, `/me`, password recovery, account deletion)
+- Profiles and photos (`/me/profile`, `/me/preferences`, `/me/location`, `/me/photos`)
+- Discovery and matching (`/discovery/candidates`, `/swipes`, concurrent likes)
+- Chat (`/conversations`, `/conversations/:id/messages`, permissions)
+- Safety (`/blocks`, `/reports`)
+- Notifications (`/notifications`) and realtime (`/realtime`)
 
 ---
 
@@ -171,16 +187,16 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
-- A frontend is only "ready" after a real smoke test:
+- A frontend is only "ready" after a real smoke test (`npm run e2e:smoke`, `npm run e2e:web`):
   - register
-  - login
-  - users load
-  - posts load
-  - chat send/read
+  - onboarding (profile, preferences, photo)
+  - discovery loads
+  - like -> match
+  - chat send/read (realtime)
   - notifications read flow
 
 ---
@@ -207,7 +223,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Product-specific naming inside `internal/platform`
+- Any paid feature, paywall or artificial usage limit
 
 ---
 
