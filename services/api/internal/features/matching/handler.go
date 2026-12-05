@@ -1,0 +1,41 @@
+package matching
+
+import (
+	"net/http"
+
+	"example.com/api/internal/platform/httpx"
+	"github.com/gin-gonic/gin"
+)
+
+type Handler struct {
+	service *Service
+}
+
+func NewHandler(service *Service) *Handler {
+	return &Handler{service: service}
+}
+
+func (h *Handler) Swipe(c *gin.Context) {
+	var in SwipeInput
+	if !httpx.BindJSON(c, &in) {
+		return
+	}
+	resp, err := h.service.Swipe(c.Request.Context(), httpx.UserID(c), in)
+	if err != nil {
+		httpx.Fail(c, "matching.swipe", err)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+func (h *Handler) Unmatch(c *gin.Context) {
+	matchID, ok := httpx.PathUUID(c, "matchId")
+	if !ok {
+		return
+	}
+	if err := h.service.Unmatch(c.Request.Context(), httpx.UserID(c), matchID); err != nil {
+		httpx.Fail(c, "matching.unmatch", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}

@@ -2,58 +2,80 @@ package chat
 
 import "time"
 
-type ChatMessagePreview struct {
-	Content   string
-	CreatedAt time.Time
+const (
+	MaxMessageRunes      = 2000
+	DefaultMessagesLimit = 30
+	MaxMessagesLimit     = 100
+	DefaultConvLimit     = 30
+	MaxConvLimit         = 50
+)
+
+type ConversationUser struct {
+	UserID    string  `json:"userId"`
+	FirstName string  `json:"firstName"`
+	Age       int     `json:"age"`
+	PhotoURL  *string `json:"photoUrl"`
 }
 
-type ChatSummary struct {
-	UserID        string
-	UserEmail     string
-	UserCreatedAt time.Time
-	LastMessage   *ChatMessagePreview
-}
-
-type ChatMessage struct {
-	ID              string
-	SenderUserID    string
-	RecipientUserID string
-	Content         string
-	CreatedAt       time.Time
-}
-
-type UserResponse struct {
+type MessagePreview struct {
 	ID        string    `json:"id"`
-	Email     string    `json:"email"`
+	SenderID  string    `json:"senderId"`
+	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-type ChatMessagePreviewResponse struct {
-	Content   string    `json:"content"`
-	CreatedAt time.Time `json:"createdAt"`
+type Conversation struct {
+	ID          string           `json:"id"`
+	MatchID     string           `json:"matchId"`
+	MatchedAt   time.Time        `json:"matchedAt"`
+	User        ConversationUser `json:"user"`
+	LastMessage *MessagePreview  `json:"lastMessage"`
+	UnreadCount int              `json:"unreadCount"`
 }
 
-type ChatSummaryResponse struct {
-	User        UserResponse                `json:"user"`
-	LastMessage *ChatMessagePreviewResponse `json:"lastMessage,omitempty"`
-}
-
-type ChatsResponse struct {
-	Chats []ChatSummaryResponse `json:"chats"`
-}
-
-type SendMessageRequest struct {
-	Content string `json:"content" binding:"required,max=2000"`
-}
-
-type ChatMessageResponse struct {
+type Message struct {
 	ID              string    `json:"id"`
-	SenderUserID    string    `json:"senderUserId"`
-	RecipientUserID string    `json:"recipientUserId"`
-	Content         string    `json:"content"`
+	ConversationID  string    `json:"conversationId"`
+	SenderID        string    `json:"senderId"`
+	Body            string    `json:"body"`
+	ClientMessageID *string   `json:"clientMessageId"`
 	CreatedAt       time.Time `json:"createdAt"`
 }
 
-type ChatMessagesResponse struct {
-	Messages []ChatMessageResponse `json:"messages"`
+type ConversationsResponse struct {
+	Conversations []Conversation `json:"conversations"`
+	NextCursor    *string        `json:"nextCursor"`
+}
+
+type MessagesResponse struct {
+	Messages []Message `json:"messages"`
+	HasMore  bool      `json:"hasMore"`
+	// OtherLastReadAt lets the client display "read" on its own messages.
+	OtherLastReadAt *time.Time `json:"otherLastReadAt"`
+}
+
+type SendMessageInput struct {
+	Body            string `json:"body" binding:"required,max=8000"`
+	ClientMessageID string `json:"clientMessageId" binding:"omitempty,uuid"`
+}
+
+type ReadEvent struct {
+	ConversationID string    `json:"conversationId"`
+	UserID         string    `json:"userId"`
+	ReadAt         time.Time `json:"readAt"`
+}
+
+type storedConversation struct {
+	ID          string
+	MatchID     string
+	MatchedAt   time.Time
+	OtherUserID string
+	LastMessage *MessagePreview
+	UnreadCount int
+}
+
+type participants struct {
+	OtherUserID     string
+	ClearedAt       *time.Time
+	OtherLastReadAt *time.Time
 }

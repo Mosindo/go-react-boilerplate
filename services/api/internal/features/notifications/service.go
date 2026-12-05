@@ -3,117 +3,78 @@ package notifications
 import (
 	"context"
 	"errors"
-	"strings"
-	"unicode/utf8"
+	"log"
+
+	platformerrors "example.com/api/internal/platform/errors"
+	"example.com/api/internal/platform/realtime"
 )
 
-var (
-	ErrTypeRequired  = errors.New("notification type required")
-	ErrTitleRequired = errors.New("notification title required")
-	ErrBodyRequired  = errors.New("notification body required")
-	ErrTypeTooLong   = errors.New("notification type too long")
-	ErrTitleTooLong  = errors.New("notification title too long")
-	ErrBodyTooLong   = errors.New("notification body too long")
-)
+var ErrNotificationNotFound = platformerrors.NotFound("notification_not_found", "notification not found")
 
 type Service struct {
-	repo Repository
+	repo      Repository
+	publisher realtime.Publisher
 }
 
-const (
-	defaultNotificationsLimit = 20
-	maxNotificationsLimit     = 100
-	maxNotificationTypeRunes  = 64
-	maxNotificationTitleRunes = 160
-	maxNotificationBodyRunes  = 1000
-)
-
-func NewService(repo Repository) *Service {
-	return &Service{repo: repo}
+func NewService(repo Repository, publisher realtime.Publisher) *Service {
+	return &Service{repo: repo, publisher: publisher}
 }
 
-func (s *Service) ListByUser(ctx context.Context, userID string, limit, offset int) ([]Notification, error) {
-	normalizedLimit := normalizeNotificationsLimit(limit)
-	normalizedOffset := normalizeNotificationsOffset(offset)
-	notifications, err := s.repo.ListNotifications(ctx, userID, normalizedLimit, normalizedOffset)
+// NotifyMatch is best effort: a failure is logged, never surfaced to the
+// user action that triggered it.
+func (s *Service) NotifyMatch(ctx context.Context, userID, matchID, conversationID, otherFirstName string) {
+	n, err := s.repo.Create(ctx, userID, TypeMatch, "Nouveau match", "Vous et "+otherFirstName+" vous plaisez mutuellement. Lancez la conversation !",
+		map[string]string{"matchId": matchID, "conversationId": conversationID})
 	if err != nil {
-		return nil, err
+		log.Printf(`{"event":"notification_failed","type":"match","error":%q}`, err.Error())
+		return
 	}
-
-	payload := make([]Notification, 0, len(notifications))
-	for _, notification := range notifications {
-		payload = append(payload, mapStoredNotification(notification))
-	}
-	return payload, nil
+	s.publisher.Publish(userID, realtime.Event{Type: "notification.new", Data: n})
 }
 
-func (s *Service) Create(ctx context.Context, userID, kind, title, body string) (Notification, error) {
-	normalizedType := strings.TrimSpace(kind)
-	if normalizedType == "" {
-		return Notification{}, ErrTypeRequired
-	}
-	if utf8.RuneCountInString(normalizedType) > maxNotificationTypeRunes {
-		return Notification{}, ErrTypeTooLong
-	}
-	normalizedTitle := strings.TrimSpace(title)
-	if normalizedTitle == "" {
-		return Notification{}, ErrTitleRequired
-	}
-	if utf8.RuneCountInString(normalizedTitle) > maxNotificationTitleRunes {
-		return Notification{}, ErrTitleTooLong
-	}
-	normalizedBody := strings.TrimSpace(body)
-	if normalizedBody == "" {
-		return Notification{}, ErrBodyRequired
-	}
-	if utf8.RuneCountInString(normalizedBody) > maxNotificationBodyRunes {
-		return Notification{}, ErrBodyTooLong
-	}
-
-	notification, err := s.repo.CreateNotification(ctx, userID, normalizedType, normalizedTitle, normalizedBody)
+func (s *Service) NotifyMessage(ctx context.Context, userID, conversationID, senderFirstName string) {
+	n, err := s.repo.CreateMessageIfNoneUnread(ctx, userID, conversationID, "Nouveau message", senderFirstName+" vous a écrit.",
+		map[string]string{"conversationId": conversationID})
 	if err != nil {
-		return Notification{}, err
+		log.Printf(`{"event":"notification_failed","type":"message","error":%q}`, err.Error())
+		return
 	}
-	return mapStoredNotification(notification), nil
+	if n != nil {
+		s.publisher.Publish(userID, realtime.Event{Type: "notification.new", Data: n})
+	}
 }
 
-func (s *Service) MarkRead(ctx context.Context, userID, notificationID string) (Notification, error) {
-	notification, err := s.repo.MarkRead(ctx, userID, notificationID)
+func (s *Service) MarkConversationRead(ctx context.Context, userID, conversationID string) {
+	if err := s.repo.MarkConversationRead(ctx, userID, conversationID); err != nil {
+		log.Printf(`{"event":"notification_mark_failed","error":%q}`, err.Error())
+	}
+}
+
+func (s *Service) List(ctx context.Context, userID, beforeID string, limit int) (ListResponse, error) {
+	items, err := s.repo.List(ctx, userID, beforeID, limit+1)
 	if err != nil {
-		if errors.Is(err, ErrNotificationNotFound) {
-			return Notification{}, ErrNotificationNotFound
+		return ListResponse{}, err
+	}
+	resp := ListResponse{Notifications: items}
+	if len(items) > limit {
+		resp.Notifications = items[:limit]
+		cursor := items[limit-1].ID
+		resp.NextCursor = &cursor
+	}
+	resp.UnreadCount, err = s.repo.UnreadCount(ctx, userID)
+	return resp, err
+}
+
+func (s *Service) MarkRead(ctx context.Context, userID, notificationID string) error {
+	if err := s.repo.MarkRead(ctx, userID, notificationID); err != nil {
+		if errors.Is(err, errRepoNotFound) {
+			return ErrNotificationNotFound
 		}
-		return Notification{}, err
+		return err
 	}
-	return mapStoredNotification(notification), nil
+	return nil
 }
 
-func mapStoredNotification(notification StoredNotification) Notification {
-	return Notification{
-		ID:        notification.ID,
-		UserID:    notification.UserID,
-		Type:      notification.Type,
-		Title:     notification.Title,
-		Body:      notification.Body,
-		IsRead:    notification.IsRead,
-		CreatedAt: notification.CreatedAt,
-		ReadAt:    notification.ReadAt,
-	}
-}
-
-func normalizeNotificationsLimit(limit int) int {
-	if limit <= 0 {
-		return defaultNotificationsLimit
-	}
-	if limit > maxNotificationsLimit {
-		return maxNotificationsLimit
-	}
-	return limit
-}
-
-func normalizeNotificationsOffset(offset int) int {
-	if offset < 0 {
-		return 0
-	}
-	return offset
+func (s *Service) MarkAllRead(ctx context.Context, userID string) error {
+	return s.repo.MarkAllRead(ctx, userID)
 }
