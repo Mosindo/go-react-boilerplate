@@ -2,13 +2,17 @@ package chat
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"example.com/api/internal/features/profiles"
 	platformerrors "example.com/api/internal/platform/errors"
+	"example.com/api/internal/platform/httpx"
 	"example.com/api/internal/platform/realtime"
 )
 
@@ -16,6 +20,7 @@ var (
 	// Non-members get a 404, never a 403, so conversation ids cannot be probed.
 	ErrConversationNotFound = platformerrors.NotFound("conversation_not_found", "conversation not found")
 	ErrInvalidMessage       = platformerrors.Invalid("invalid_message", "message must contain 1 to 2000 characters")
+	ErrInvalidCursor        = platformerrors.Invalid("invalid_pagination", "invalid pagination cursor")
 )
 
 type CardLoader interface {
@@ -38,15 +43,40 @@ func NewService(repo Repository, cards CardLoader, notifier Notifier, publisher 
 	return &Service{repo: repo, cards: cards, notifier: notifier, publisher: publisher}
 }
 
-func (s *Service) ListConversations(ctx context.Context, userID, beforeID string, limit int) (ConversationsResponse, error) {
-	stored, err := s.repo.ListConversations(ctx, userID, beforeID, limit+1)
+// encodeCursor / decodeCursor build an opaque "<unix nanos>_<uuid>" cursor.
+func encodeCursor(c storedConversation) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(c.ActivityAt.UnixNano(), 10) + "_" + c.ID))
+}
+
+func decodeCursor(raw string) (*conversationCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, ErrInvalidCursor
+	}
+	nanos, id, ok := strings.Cut(string(decoded), "_")
+	n, err := strconv.ParseInt(nanos, 10, 64)
+	if !ok || err != nil || !httpx.IsUUID(id) {
+		return nil, ErrInvalidCursor
+	}
+	return &conversationCursor{ActivityAt: time.Unix(0, n), ID: id}, nil
+}
+
+func (s *Service) ListConversations(ctx context.Context, userID, rawCursor string, limit int) (ConversationsResponse, error) {
+	before, err := decodeCursor(rawCursor)
+	if err != nil {
+		return ConversationsResponse{}, err
+	}
+	stored, err := s.repo.ListConversations(ctx, userID, before, limit+1)
 	if err != nil {
 		return ConversationsResponse{}, err
 	}
 	resp := ConversationsResponse{}
 	if len(stored) > limit {
 		stored = stored[:limit]
-		cursor := stored[limit-1].ID
+		cursor := encodeCursor(stored[limit-1])
 		resp.NextCursor = &cursor
 	}
 	resp.Conversations, err = s.enrich(ctx, userID, stored)

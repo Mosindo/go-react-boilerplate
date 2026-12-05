@@ -44,15 +44,21 @@ func (m *captureMailer) Send(_ context.Context, to, _, body string) error {
 
 var resetCodePattern = regexp.MustCompile(`: ([A-Z0-9]{8})\n`)
 
+// code waits for the (asynchronous) reset e-mail and extracts the code.
 func (m *captureMailer) code(t *testing.T, email string) string {
 	t.Helper()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	match := resetCodePattern.FindStringSubmatch(m.mails[email])
-	if match == nil {
-		t.Fatalf("no reset code mailed to %s", email)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		match := resetCodePattern.FindStringSubmatch(m.mails[email])
+		m.mu.Unlock()
+		if match != nil {
+			return match[1]
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	return match[1]
+	t.Fatalf("no reset code mailed to %s", email)
+	return ""
 }
 
 type testEnv struct {

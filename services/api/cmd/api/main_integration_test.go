@@ -653,3 +653,83 @@ func TestSecurityHeadersAndRequestID(t *testing.T) {
 		t.Fatalf("missing headers: %v", rec.Header())
 	}
 }
+
+func TestRealtimeSocketClosedOnLogout(t *testing.T) {
+	env := setupEnv(t)
+	server := httptest.NewServer(env.router)
+	defer server.Close()
+	u := env.register(t, "rt_logout")
+
+	var ticket struct {
+		Ticket string `json:"ticket"`
+	}
+	env.expect(t, http.StatusOK, http.MethodPost, "/realtime/ticket", nil, u.Token).decode(t, &ticket)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/realtime?ticket="+ticket.Ticket, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var ready map[string]any
+	if err := conn.ReadJSON(&ready); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+
+	env.expect(t, http.StatusNoContent, http.MethodPost, "/auth/logout", map[string]string{"refreshToken": u.Refresh}, "")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		var ev map[string]any
+		if err := conn.ReadJSON(&ev); err != nil {
+			if websocket.IsCloseError(err, websocket.CloseNormalClosure) || websocket.IsUnexpectedCloseError(err) {
+				return
+			}
+			if strings.Contains(err.Error(), "timeout") {
+				t.Fatal("socket of a revoked session must be closed")
+			}
+			return
+		}
+	}
+}
+
+func TestConversationsCursorPagination(t *testing.T) {
+	env := setupEnv(t)
+	lat, lng := env.spot()
+	me := env.register(t, "page_me")
+	env.onboard(t, me, profileSpec{FirstName: "Rose", Gender: "woman", InterestedIn: []string{"man"}, Age: 30, Lat: lat, Lng: lng})
+	for i := 0; i < 3; i++ {
+		other := env.register(t, "page_other")
+		env.onboard(t, other, profileSpec{FirstName: "Paul", Gender: "man", InterestedIn: []string{"woman"}, Age: 30, Lat: lat, Lng: lng})
+		env.swipe(t, other, me.ID, "like")
+		env.swipe(t, me, other.ID, "like")
+	}
+	type page struct {
+		Conversations []struct {
+			ID string `json:"id"`
+		} `json:"conversations"`
+		NextCursor *string `json:"nextCursor"`
+	}
+	seen := map[string]bool{}
+	cursor := ""
+	for i := 0; i < 5; i++ {
+		var p page
+		path := "/conversations?limit=2"
+		if cursor != "" {
+			path += "&before=" + cursor
+		}
+		env.expect(t, http.StatusOK, http.MethodGet, path, nil, me.Token).decode(t, &p)
+		for _, c := range p.Conversations {
+			if seen[c.ID] {
+				t.Fatal("a conversation must not appear on two pages")
+			}
+			seen[c.ID] = true
+		}
+		if p.NextCursor == nil {
+			break
+		}
+		cursor = *p.NextCursor
+	}
+	if len(seen) != 3 {
+		t.Fatalf("expected 3 conversations across pages, got %d", len(seen))
+	}
+	env.expect(t, http.StatusBadRequest, http.MethodGet, "/conversations?before=garbage", nil, me.Token)
+}

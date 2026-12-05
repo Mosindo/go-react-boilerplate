@@ -127,7 +127,7 @@ func setupRouter(d deps) (*gin.Engine, error) {
 	matchingService := matchingfeature.NewService(matchingfeature.NewPGRepository(d.pool), profilesService, notificationsService, d.hub)
 	chatService := chatfeature.NewService(chatfeature.NewPGRepository(d.pool), profilesService, notificationsService, d.hub)
 	safetyService := safetyfeature.NewService(safetyfeature.NewPGRepository(d.pool), profilesService, d.hub)
-	realtimeService := realtimefeature.NewService(d.hub, tickets, d.cfg.AllowedOrigins)
+	realtimeService := realtimefeature.NewService(authService, d.hub, tickets, d.cfg.AllowedOrigins)
 
 	// Guards. Limits are generous: they stop abuse and scripts, they never
 	// ration normal usage (no artificial like limits).
@@ -145,7 +145,7 @@ func setupRouter(d deps) (*gin.Engine, error) {
 		CredentialLimit: perIP(20, time.Minute),
 		RecoveryLimit:   perIP(5, 15*time.Minute),
 	})
-	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser)
+	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser, perUser(20, time.Hour))
 	photosfeature.RegisterRoutes(r, photosfeature.NewHandler(photosService), requireUser, perUser(30, time.Minute))
 	discoveryfeature.RegisterRoutes(r, discoveryfeature.NewHandler(discoveryService), requireUser)
 	matchingfeature.RegisterRoutes(r, matchingfeature.NewHandler(matchingService), requireUser, perUser(120, time.Minute))

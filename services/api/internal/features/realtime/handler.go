@@ -36,7 +36,7 @@ func NewHandler(service *Service) *Handler {
 }
 
 func (h *Handler) Ticket(c *gin.Context) {
-	ticket, err := h.service.IssueTicket(httpx.UserID(c))
+	ticket, err := h.service.IssueTicket(httpx.UserID(c), httpx.SessionID(c))
 	if err != nil {
 		httpx.Fail(c, "realtime.ticket", err)
 		return
@@ -48,7 +48,7 @@ func (h *Handler) Ticket(c *gin.Context) {
 // Connect upgrades to a WebSocket. The stream is server -> client only;
 // clients send messages through the REST API, which remains the source of truth.
 func (h *Handler) Connect(c *gin.Context) {
-	userID, ok := h.service.Redeem(c.Query("ticket"))
+	userID, sessionID, ok := h.service.Redeem(c.Query("ticket"))
 	if !ok {
 		httpx.Fail(c, "realtime.connect", errInvalidTicket)
 		return
@@ -57,7 +57,7 @@ func (h *Handler) Connect(c *gin.Context) {
 	if err != nil {
 		return // the upgrader already wrote the HTTP error
 	}
-	client := h.service.Register(userID)
+	client := h.service.Register(userID, sessionID)
 
 	// Reader: only used to process pongs and detect disconnects.
 	go func() {
@@ -93,6 +93,10 @@ func (h *Handler) Connect(c *gin.Context) {
 				return
 			}
 		case <-ticker.C:
+			if !h.service.StillActive(c.Request.Context(), client) {
+				_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "session revoked"))
+				return
+			}
 			_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return

@@ -21,6 +21,12 @@ type storedSession struct {
 	UserID string
 }
 
+// removedMatch is a match dissolved by an account deletion.
+type removedMatch struct {
+	MatchID string
+	OtherID string
+}
+
 type storedResetToken struct {
 	ID       string
 	CodeHash string
@@ -34,15 +40,15 @@ type Repository interface {
 	CreateSession(ctx context.Context, userID, tokenHash, userAgent, ip string, expiresAt time.Time) (string, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash string) (storedSession, error)
 	RotateSessionToken(ctx context.Context, sessionID, currentHash, nextHash, userAgent, ip string, expiresAt time.Time) error
-	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error
+	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (storedSession, error)
 	IsSessionActive(ctx context.Context, sessionID, userID string) (bool, error)
 	LatestResetTokenCreatedAt(ctx context.Context, userID string) (*time.Time, error)
 	CreateResetToken(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
 	GetActiveResetToken(ctx context.Context, userID string) (storedResetToken, error)
-	IncrementResetAttempts(ctx context.Context, tokenID string) error
+	ReserveResetAttempt(ctx context.Context, tokenID string, max int) (bool, error)
 	ConsumeResetTokenAndSetPassword(ctx context.Context, tokenID, userID, passwordHash string) error
-	UpdatePasswordRevokingOtherSessions(ctx context.Context, userID, passwordHash, keepSessionID string) error
-	DeleteUser(ctx context.Context, userID string) ([]string, error)
+	UpdatePasswordRevokingOtherSessions(ctx context.Context, userID, passwordHash, keepSessionID string) ([]string, error)
+	DeleteUser(ctx context.Context, userID string) ([]string, []removedMatch, error)
 }
 
 type PGRepository struct {
@@ -131,17 +137,16 @@ func (r *PGRepository) RotateSessionToken(ctx context.Context, sessionID, curren
 	return nil
 }
 
-func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error {
-	tag, err := r.db.Exec(ctx, `
+func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (storedSession, error) {
+	var s storedSession
+	err := r.db.QueryRow(ctx, `
 		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash)
-	if err != nil {
-		return err
+		RETURNING id, user_id
+	`, tokenHash).Scan(&s.ID, &s.UserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedSession{}, errRepoNotFound
 	}
-	if tag.RowsAffected() == 0 {
-		return errRepoNotFound
-	}
-	return nil
+	return s, err
 }
 
 func (r *PGRepository) IsSessionActive(ctx context.Context, sessionID, userID string) (bool, error) {
@@ -191,9 +196,17 @@ func (r *PGRepository) GetActiveResetToken(ctx context.Context, userID string) (
 	return t, err
 }
 
-func (r *PGRepository) IncrementResetAttempts(ctx context.Context, tokenID string) error {
-	_, err := r.db.Exec(ctx, `UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = $1`, tokenID)
-	return err
+// ReserveResetAttempt atomically consumes one attempt; concurrent guesses
+// cannot exceed the cap because the check and increment are one statement.
+func (r *PGRepository) ReserveResetAttempt(ctx context.Context, tokenID string, max int) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE password_reset_tokens SET attempts = attempts + 1
+		WHERE id = $1 AND attempts < $2 AND used_at IS NULL
+	`, tokenID, max)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (r *PGRepository) ConsumeResetTokenAndSetPassword(ctx context.Context, tokenID, userID, passwordHash string) error {
@@ -216,24 +229,32 @@ func (r *PGRepository) ConsumeResetTokenAndSetPassword(ctx context.Context, toke
 	})
 }
 
-func (r *PGRepository) UpdatePasswordRevokingOtherSessions(ctx context.Context, userID, passwordHash, keepSessionID string) error {
-	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+func (r *PGRepository) UpdatePasswordRevokingOtherSessions(ctx context.Context, userID, passwordHash, keepSessionID string) ([]string, error) {
+	var revoked []string
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1`, userID, passwordHash); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
+		rows, err := tx.Query(ctx, `
 			UPDATE sessions SET revoked_at = NOW()
 			WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL
+			RETURNING id
 		`, userID, keepSessionID)
+		if err != nil {
+			return err
+		}
+		revoked, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	})
+	return revoked, err
 }
 
 // DeleteUser removes the account; every user-owned row cascades (profile,
 // photos, swipes, matches, conversations, messages, blocks, notifications,
 // sessions). It returns the photo storage keys so files can be removed too.
-func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string, error) {
+func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string, []removedMatch, error) {
 	var keys []string
+	var matches []removedMatch
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT storage_key FROM photos WHERE user_id = $1`, userID)
 		if err != nil {
@@ -241,6 +262,31 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string,
 		}
 		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `
+			SELECT id, CASE WHEN user_low_id = $1 THEN user_high_id ELSE user_low_id END
+			FROM matches WHERE user_low_id = $1 OR user_high_id = $1
+		`, userID)
+		if err != nil {
+			return err
+		}
+		matches, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (removedMatch, error) {
+			var m removedMatch
+			err := row.Scan(&m.MatchID, &m.OtherID)
+			return m, err
+		})
+		if err != nil {
+			return err
+		}
+		// Other members' notifications pointing at the deleted account.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM notifications
+			WHERE data->>'matchId' IN (SELECT id::TEXT FROM matches WHERE user_low_id = $1 OR user_high_id = $1)
+			   OR data->>'conversationId' IN (
+				SELECT c.id::TEXT FROM conversations c JOIN matches m ON m.id = c.match_id
+				WHERE m.user_low_id = $1 OR m.user_high_id = $1)
+		`, userID); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
@@ -252,7 +298,7 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string,
 		}
 		return nil
 	})
-	return keys, err
+	return keys, matches, err
 }
 
 func nullableString(value string) any {

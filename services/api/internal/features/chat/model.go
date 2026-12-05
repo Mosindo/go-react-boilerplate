@@ -65,7 +65,13 @@ type ReadEvent struct {
 	ReadAt         time.Time `json:"readAt"`
 }
 
+type conversationCursor struct {
+	ActivityAt time.Time
+	ID         string
+}
+
 type storedConversation struct {
+	ActivityAt  time.Time
 	ID          string
 	MatchID     string
 	MatchedAt   time.Time

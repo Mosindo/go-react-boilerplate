@@ -20,11 +20,7 @@ func (h *Handler) List(c *gin.Context) {
 	if !ok {
 		return
 	}
-	before, ok := httpx.QueryOptionalUUID(c, "before")
-	if !ok {
-		return
-	}
-	resp, err := h.service.ListConversations(c.Request.Context(), httpx.UserID(c), before, limit)
+	resp, err := h.service.ListConversations(c.Request.Context(), httpx.UserID(c), c.Query("before"), limit)
 	if err != nil {
 		httpx.Fail(c, "chat.list", err)
 		return

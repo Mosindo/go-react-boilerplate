@@ -31,7 +31,7 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
   const { width } = useWindowDimensions();
   const client = useQueryClient();
   const myProfile = useMyProfile();
-  const { queue, loading, error, exhausted, remove, restore, refresh } = useCandidateQueue();
+  const { queue, loading, error, exhausted, remove, restore, refresh, track } = useCandidateQueue();
   const [match, setMatch] = useState<Match | null>(null);
   const position = useRef(new Animated.ValueXY()).current;
   const animating = useRef(false);
@@ -41,9 +41,10 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
 
   const decide = useCallback(
     async (card: ProfileCard, action: SwipeAction) => {
+      const request = track(card.userId, discoveryApi.swipe(card.userId, action));
       remove(card.userId);
       try {
-        const result = await discoveryApi.swipe(card.userId, action);
+        const result = await request;
         if (result.matched && result.match) {
           announcedMatches.add(result.match.id);
           haptic("success");
@@ -58,7 +59,7 @@ export default function DiscoverScreen({ navigation }: TabScreenProps<"Discover"
         showToast(errorMessage(e), "error");
       }
     },
-    [client, remove, restore]
+    [client, remove, restore, track]
   );
 
   const flyOut = useCallback(

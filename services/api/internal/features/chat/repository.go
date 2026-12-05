@@ -12,7 +12,7 @@ import (
 var errRepoNotFound = errors.New("not found")
 
 type Repository interface {
-	ListConversations(ctx context.Context, userID, beforeID string, limit int) ([]storedConversation, error)
+	ListConversations(ctx context.Context, userID string, before *conversationCursor, limit int) ([]storedConversation, error)
 	GetConversation(ctx context.Context, userID, conversationID string) (storedConversation, error)
 	Participants(ctx context.Context, userID, conversationID string) (participants, error)
 	ListMessages(ctx context.Context, conversationID string, clearedAt *time.Time, beforeID string, limit int) ([]Message, error)
@@ -33,7 +33,7 @@ func NewPGRepository(db *pgxpool.Pool) *PGRepository {
 // the other member, the last visible message and the unread count. A
 // conversation cleared locally stays hidden until a newer message arrives.
 const conversationSelect = `
-SELECT c.id, c.match_id, m.created_at, other.user_id,
+SELECT c.id, c.match_id, m.created_at, other.user_id, COALESCE(c.last_message_at, c.created_at),
        lm.id, lm.sender_id, lm.body, lm.created_at,
        (SELECT COUNT(*) FROM messages um
          WHERE um.conversation_id = c.id
@@ -57,7 +57,7 @@ func scanConversation(row pgx.Row) (storedConversation, error) {
 	var c storedConversation
 	var lmID, lmSender, lmBody *string
 	var lmCreated *time.Time
-	if err := row.Scan(&c.ID, &c.MatchID, &c.MatchedAt, &c.OtherUserID, &lmID, &lmSender, &lmBody, &lmCreated, &c.UnreadCount); err != nil {
+	if err := row.Scan(&c.ID, &c.MatchID, &c.MatchedAt, &c.OtherUserID, &c.ActivityAt, &lmID, &lmSender, &lmBody, &lmCreated, &c.UnreadCount); err != nil {
 		return c, err
 	}
 	if lmID != nil {
@@ -66,13 +66,14 @@ func scanConversation(row pgx.Row) (storedConversation, error) {
 	return c, nil
 }
 
-func (r *PGRepository) ListConversations(ctx context.Context, userID, beforeID string, limit int) ([]storedConversation, error) {
+func (r *PGRepository) ListConversations(ctx context.Context, userID string, before *conversationCursor, limit int) ([]storedConversation, error) {
 	query := conversationSelect
 	args := []any{userID, limit}
-	if beforeID != "" {
-		query += ` AND (COALESCE(c.last_message_at, c.created_at), c.id) < (
-			SELECT COALESCE(last_message_at, created_at), id FROM conversations WHERE id = $3)`
-		args = append(args, beforeID)
+	if before != nil {
+		// The cursor carries the activity time it was issued with, so a
+		// conversation receiving a message meanwhile does not shift pages.
+		query += ` AND (COALESCE(c.last_message_at, c.created_at), c.id) < ($3::TIMESTAMPTZ, $4::UUID)`
+		args = append(args, before.ActivityAt, before.ID)
 	}
 	query += ` ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC LIMIT $2`
 	rows, err := r.db.Query(ctx, query, args...)
@@ -85,7 +86,7 @@ func (r *PGRepository) ListConversations(ctx context.Context, userID, beforeID s
 func (r *PGRepository) GetConversation(ctx context.Context, userID, conversationID string) (storedConversation, error) {
 	// The cleared filter is bypassed so a conversation can always be opened.
 	c, err := scanConversation(r.db.QueryRow(ctx, `
-SELECT c.id, c.match_id, m.created_at, other.user_id,
+SELECT c.id, c.match_id, m.created_at, other.user_id, COALESCE(c.last_message_at, c.created_at),
        lm.id, lm.sender_id, lm.body, lm.created_at,
        (SELECT COUNT(*) FROM messages um
          WHERE um.conversation_id = c.id AND um.sender_id <> $1
@@ -116,6 +117,11 @@ func (r *PGRepository) Participants(ctx context.Context, userID, conversationID 
 		FROM conversation_participants me
 		JOIN conversation_participants other ON other.conversation_id = me.conversation_id AND other.user_id <> me.user_id
 		WHERE me.conversation_id = $2 AND me.user_id = $1
+		  AND NOT EXISTS (
+			SELECT 1 FROM blocks b
+			WHERE (b.blocker_id = me.user_id AND b.blocked_id = other.user_id)
+			   OR (b.blocker_id = other.user_id AND b.blocked_id = me.user_id)
+		  )
 	`, userID, conversationID).Scan(&p.OtherUserID, &p.ClearedAt, &p.OtherLastReadAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return participants{}, errRepoNotFound

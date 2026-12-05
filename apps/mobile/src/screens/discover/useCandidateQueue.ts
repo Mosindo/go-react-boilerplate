@@ -20,6 +20,9 @@ export function useCandidateQueue() {
   const inFlight = useRef(false);
   const queueRef = useRef<ProfileCard[]>([]);
   queueRef.current = queue;
+  // Swipes sent but not yet acknowledged: excluded from refills so the same
+  // profile cannot come back before the server has recorded the decision.
+  const pendingRef = useRef(new Set<string>());
 
   const load = useCallback(async () => {
     if (inFlight.current) {
@@ -30,8 +33,9 @@ export function useCandidateQueue() {
     setError(null);
     try {
       const current = queueRef.current;
-      const batch = await discoveryApi.candidates(current.map((c) => c.userId));
-      const known = new Set(current.map((c) => c.userId));
+      const exclude = [...current.map((c) => c.userId), ...pendingRef.current].slice(0, 30);
+      const batch = await discoveryApi.candidates(exclude);
+      const known = new Set([...current.map((c) => c.userId), ...pendingRef.current]);
       const fresh = batch.filter((c) => !known.has(c.userId));
       // Warm the image cache for the first photos of the new cards.
       fresh.forEach((c) => {
@@ -60,6 +64,16 @@ export function useCandidateQueue() {
     setQueue((q) => q.filter((c) => c.userId !== userId));
   }, []);
 
+  /** Wraps a swipe request so its target stays excluded until it settles. */
+  const track = useCallback(async <T>(userId: string, request: Promise<T>): Promise<T> => {
+    pendingRef.current.add(userId);
+    try {
+      return await request;
+    } finally {
+      pendingRef.current.delete(userId);
+    }
+  }, []);
+
   const restore = useCallback((card: ProfileCard) => {
     setQueue((q) => (q.some((c) => c.userId === card.userId) ? q : [card, ...q]));
   }, []);
@@ -81,5 +95,5 @@ export function useCandidateQueue() {
     void load();
   }, [load]);
 
-  return { queue, loading, error, exhausted, remove, restore, refresh };
+  return { queue, loading, error, exhausted, remove, restore, refresh, track };
 }

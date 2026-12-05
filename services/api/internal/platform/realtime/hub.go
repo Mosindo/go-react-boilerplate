@@ -22,9 +22,10 @@ type Publisher interface {
 }
 
 type Client struct {
-	UserID string
-	Send   chan Event
-	once   sync.Once
+	UserID    string
+	SessionID string
+	Send      chan Event
+	once      sync.Once
 }
 
 func (c *Client) close() {
@@ -40,8 +41,8 @@ func NewHub() *Hub {
 	return &Hub{clients: make(map[string]map[*Client]struct{})}
 }
 
-func (h *Hub) Register(userID string) *Client {
-	client := &Client{UserID: userID, Send: make(chan Event, clientBuffer)}
+func (h *Hub) Register(userID, sessionID string) *Client {
+	client := &Client{UserID: userID, SessionID: sessionID, Send: make(chan Event, clientBuffer)}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.clients[userID] == nil {
@@ -91,6 +92,26 @@ func (h *Hub) DisconnectUser(userID string) {
 		client.close()
 	}
 	delete(h.clients, userID)
+}
+
+// DisconnectSessions closes the connections opened from the given sessions
+// (logout, password change, password reset).
+func (h *Hub) DisconnectSessions(userID string, sessionIDs []string) {
+	targets := make(map[string]struct{}, len(sessionIDs))
+	for _, id := range sessionIDs {
+		targets[id] = struct{}{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients[userID] {
+		if _, ok := targets[client.SessionID]; ok {
+			client.close()
+			delete(h.clients[userID], client)
+		}
+	}
+	if len(h.clients[userID]) == 0 {
+		delete(h.clients, userID)
+	}
 }
 
 func (h *Hub) ConnectionCount(userID string) int {

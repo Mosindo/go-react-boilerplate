@@ -18,6 +18,7 @@ import (
 	platformerrors "example.com/api/internal/platform/errors"
 	"example.com/api/internal/platform/mailer"
 	"example.com/api/internal/platform/middleware"
+	"example.com/api/internal/platform/realtime"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -48,9 +49,12 @@ type MediaRemover interface {
 	Delete(key string) error
 }
 
-// ConnectionCloser drops live realtime connections of a deleted account.
-type ConnectionCloser interface {
+// Realtime closes live connections of revoked sessions and announces
+// matches dissolved by an account deletion.
+type Realtime interface {
 	DisconnectUser(userID string)
+	DisconnectSessions(userID string, sessionIDs []string)
+	Publish(userID string, event realtime.Event)
 }
 
 type Service struct {
@@ -58,14 +62,14 @@ type Service struct {
 	jwtSecret   []byte
 	mailer      mailer.Mailer
 	media       MediaRemover
-	connections ConnectionCloser
+	connections Realtime
 	now         func() time.Time
 	// dummyHash is compared against when an email is unknown so that login
 	// timing does not reveal whether an account exists.
 	dummyHash []byte
 }
 
-func NewService(repo Repository, jwtSecret []byte, m mailer.Mailer, media MediaRemover, connections ConnectionCloser) *Service {
+func NewService(repo Repository, jwtSecret []byte, m mailer.Mailer, media MediaRemover, connections Realtime) *Service {
 	dummy, _ := bcrypt.GenerateFromPassword([]byte("timing-equaliser-password-1"), bcrypt.DefaultCost)
 	return &Service{
 		repo:        repo,
@@ -183,11 +187,15 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, userAgent, ip strin
 
 // Logout is idempotent: an unknown or already revoked token is not an error.
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
-	err := s.repo.RevokeSessionByTokenHash(ctx, hashToken(strings.TrimSpace(refreshToken)))
+	session, err := s.repo.RevokeSessionByTokenHash(ctx, hashToken(strings.TrimSpace(refreshToken)))
 	if errors.Is(err, errRepoNotFound) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	s.connections.DisconnectSessions(session.UserID, []string{session.ID})
+	return nil
 }
 
 func (s *Service) Me(ctx context.Context, userID string) (User, error) {
@@ -226,10 +234,17 @@ func (s *Service) ForgotPassword(ctx context.Context, email string) error {
 	if err := s.repo.CreateResetToken(ctx, user.ID, s.hashResetCode(user.ID, code), s.now().Add(resetCodeTTL)); err != nil {
 		return err
 	}
+	// Sent asynchronously so response time does not reveal whether the
+	// address has an account.
+	to := user.Email
 	body := fmt.Sprintf("Bonjour,\n\nVoici votre code de récupération Braise : %s\n\nIl expire dans 30 minutes. Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.\n", code)
-	if err := s.mailer.Send(ctx, user.Email, "Votre code de récupération Braise", body); err != nil {
-		log.Printf(`{"event":"password_reset_mail_failed","error":%q}`, err.Error())
-	}
+	go func() {
+		sendCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.mailer.Send(sendCtx, to, "Votre code de récupération Braise", body); err != nil {
+			log.Printf(`{"event":"password_reset_mail_failed","error":%q}`, err.Error())
+		}
+	}()
 	return nil
 }
 
@@ -251,14 +266,15 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 	if err != nil {
 		return err
 	}
-	if token.Attempts >= resetCodeMaxAttempt {
+	allowed, err := s.repo.ReserveResetAttempt(ctx, token.ID, resetCodeMaxAttempt)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return ErrInvalidResetCode
 	}
 	normalizedCode := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), " ", ""))
 	if !hmac.Equal([]byte(token.CodeHash), []byte(s.hashResetCode(user.ID, normalizedCode))) {
-		if err := s.repo.IncrementResetAttempts(ctx, token.ID); err != nil {
-			return err
-		}
 		return ErrInvalidResetCode
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
@@ -286,14 +302,19 @@ func (s *Service) ChangePassword(ctx context.Context, userID, sessionID, current
 	if err != nil {
 		return err
 	}
-	return s.repo.UpdatePasswordRevokingOtherSessions(ctx, userID, string(hash), sessionID)
+	revoked, err := s.repo.UpdatePasswordRevokingOtherSessions(ctx, userID, string(hash), sessionID)
+	if err != nil {
+		return err
+	}
+	s.connections.DisconnectSessions(userID, revoked)
+	return nil
 }
 
 func (s *Service) DeleteAccount(ctx context.Context, userID, password string) error {
 	if err := s.verifyPassword(ctx, userID, password); err != nil {
 		return err
 	}
-	keys, err := s.repo.DeleteUser(ctx, userID)
+	keys, matches, err := s.repo.DeleteUser(ctx, userID)
 	if err != nil {
 		if errors.Is(err, errRepoNotFound) {
 			return ErrUserNotFound
@@ -306,6 +327,9 @@ func (s *Service) DeleteAccount(ctx context.Context, userID, password string) er
 		}
 	}
 	s.connections.DisconnectUser(userID)
+	for _, m := range matches {
+		s.connections.Publish(m.OtherID, realtime.Event{Type: "match.removed", Data: map[string]string{"matchId": m.MatchID}})
+	}
 	return nil
 }
 

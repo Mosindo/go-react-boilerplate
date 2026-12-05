@@ -17,7 +17,7 @@ var (
 	ErrPhotoNotFound    = platformerrors.NotFound("photo_not_found", "photo not found")
 	ErrInvalidOrder     = platformerrors.Invalid("invalid_photo_order", "the order must list each of your photos exactly once")
 	ErrUnsupportedImage = platformerrors.Invalid("unsupported_image", "only JPEG, PNG and WebP images are accepted")
-	ErrImageTooLarge    = platformerrors.Invalid("image_too_large", "image is too large (max 10 MB, 40 megapixels)")
+	ErrImageTooLarge    = platformerrors.Invalid("image_too_large", "image is too large (max 10 MB, 24 megapixels)")
 	ErrImageTooSmall    = platformerrors.Invalid("image_too_small", "image is too small (min 200x200 px)")
 	ErrImageCorrupted   = platformerrors.Invalid("image_corrupted", "image could not be read")
 	ErrMediaNotFound    = platformerrors.NotFound("media_not_found", "media not found")

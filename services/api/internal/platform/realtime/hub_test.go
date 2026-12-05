@@ -4,8 +4,8 @@ import "testing"
 
 func TestHubPublishesOnlyToTargetUser(t *testing.T) {
 	hub := NewHub()
-	a := hub.Register("a")
-	b := hub.Register("b")
+	a := hub.Register("a", "s1")
+	b := hub.Register("b", "s2")
 
 	hub.Publish("a", Event{Type: "ping"})
 	select {
@@ -33,7 +33,7 @@ func TestHubPublishesOnlyToTargetUser(t *testing.T) {
 
 func TestHubDropsSlowClients(t *testing.T) {
 	hub := NewHub()
-	c := hub.Register("slow")
+	c := hub.Register("slow", "s")
 	for i := 0; i < clientBuffer+1; i++ {
 		hub.Publish("slow", Event{Type: "x"})
 	}
@@ -41,4 +41,18 @@ func TestHubDropsSlowClients(t *testing.T) {
 		t.Fatal("expected slow client to be disconnected")
 	}
 	hub.Unregister(c) // idempotent
+}
+
+func TestHubDisconnectsOnlyTargetSessions(t *testing.T) {
+	hub := NewHub()
+	keep := hub.Register("u", "keep")
+	drop := hub.Register("u", "drop")
+	hub.DisconnectSessions("u", []string{"drop"})
+	if hub.ConnectionCount("u") != 1 {
+		t.Fatalf("expected 1 connection left, got %d", hub.ConnectionCount("u"))
+	}
+	if _, open := <-drop.Send; open {
+		t.Fatal("dropped session channel must be closed")
+	}
+	hub.Unregister(keep)
 }

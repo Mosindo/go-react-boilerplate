@@ -18,7 +18,7 @@ import (
 
 const (
 	MaxUploadBytes = 10 << 20 // 10 MiB raw upload
-	MaxSourcePixel = 40_000_000
+	MaxSourcePixel = 24_000_000
 	MinSourceSide  = 200
 	MaxOutputSide  = 1440
 	jpegQuality    = 82
@@ -36,6 +36,9 @@ var allowedTypes = map[string]struct{}{
 	"image/png":  {},
 	"image/webp": {},
 }
+
+// slots bounds concurrent decodes: each one can use ~100 MB for a maximal image.
+var slots = make(chan struct{}, 3)
 
 type Result struct {
 	Data   []byte
@@ -71,15 +74,19 @@ func Process(data []byte) (Result, error) {
 		return Result{}, ErrTooSmall
 	}
 
+	slots <- struct{}{}
+	defer func() { <-slots }()
+
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return Result{}, ErrCorrupted
 	}
+	// Downscale first, then rotate the small image: rotating a full-size
+	// image pixel by pixel would cost hundreds of MB and seconds of CPU.
+	img = fit(img, MaxOutputSide)
 	if format == "jpeg" {
 		img = applyOrientation(img, jpegOrientation(data))
 	}
-
-	img = fit(img, MaxOutputSide)
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
 		return Result{}, err

@@ -28,6 +28,13 @@ func NewPGRepository(db *pgxpool.Pool) *PGRepository {
 }
 
 func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (string, error) {
+	// Same pair lock as swipes (matching/repository.go): a concurrent
+	// reciprocal like cannot create a match after this block.
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended('pair:' || LEAST($1::TEXT, $2::TEXT) || ':' || GREATEST($1::TEXT, $2::TEXT), 0))
+	`, blockerID, blockedID); err != nil {
+		return "", err
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, blockedID).Scan(&exists); err != nil {
 		return "", err
