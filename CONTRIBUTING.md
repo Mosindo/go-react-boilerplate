@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to Lueur.
 
 ## Ground Rules
 
@@ -35,7 +35,7 @@ Use short, descriptive branch names:
 - `feat/user-profiles`
 - `fix/chat-pagination`
 - `docs/architecture-update`
-- `chore/qa-lite-cleanup`
+- `chore/ci-cleanup`
 
 For automated agent work, use the `codex/` prefix.
 
@@ -76,21 +76,18 @@ For automated agent work, use the `codex/` prefix.
 Run these checks before pushing changes:
 
 ```bash
-cd services/api
-gofmt -w .
-go test ./...
-go build ./cmd/api
+./scripts/qa.sh            # Windows: powershell -ExecutionPolicy Bypass -File .\scripts\qa.ps1
 ```
+
+It runs `gofmt`, `go vet`, `go test`, `go build` for the API and `tsc`, ESLint, Prettier and Jest for the app.
+Set `DATABASE_URL_TEST` to a disposable PostgreSQL database to include the API integration tests.
+
+If the change touches integrated flows, also run against a running API:
 
 ```bash
 cd apps/mobile
-npx tsc --noEmit
-```
-
-If the change touches integrated flows, also run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+npm run e2e:api            # API smoke test of the critical journey
+npm run e2e:web            # browser E2E (web app served on :8081, Playwright installed)
 ```
 
 ## Documentation Expectations

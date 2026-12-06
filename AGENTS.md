@@ -1,30 +1,26 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository contains Lueur, a free dating application (Go API + Expo app), built on the former `go-react-saas` boilerplate foundation.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+Lueur is a dating app that is 100% free for its members:
+- no subscription, paywall, paid boost, artificial like limit or mandatory ad
+- every essential feature available to everyone
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+Keep `internal/platform` product-agnostic; dating concepts belong in `internal/features`.
 
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
+Core modules:
+- auth (accounts, sessions, recovery, deletion)
+- profiles (profile, preferences, coarse location, interests)
+- photos
+- matching (discovery, likes/passes, matches)
 - chat
 - notifications
-- files
+- moderation (blocks, reports)
 
 ---
 
@@ -62,15 +58,16 @@ Target structure:
   - `db/`
   - `middleware/`
   - `logger/`
-  - `errors/`
+  - `httpx/`, `media/`, `storage/`, `mailer/`, `realtime/`
+- `app/` (composition root shared by the server, the seed and integration tests)
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
   - `notifications/`
+  - `moderation/`
 
 Each feature should contain:
 - `handler.go`
@@ -129,13 +126,14 @@ Secrets:
 - Keep common API paths O(n) over page size
 
 Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `users.email` (unique)
+- `profiles` discovery (`gender, birth_date` and `latitude, longitude`, visible only)
+- `swipes (swiper_id, target_id)` (primary key) and `(target_id, direction, swiper_id)`
+- `matches (user_a_id, user_b_id)` (unique)
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)` (unique)
 
 ---
 
@@ -144,19 +142,22 @@ Required indexes:
 Before any backend delivery:
 
 - `gofmt ./...`
-- `go test ./...`
+- `go vet ./...`
+- `go test ./...` (with `DATABASE_URL_TEST` pointing to a disposable database for integration tests)
 - `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- Frontend/API changes must also keep `npm ci`, `npx tsc --noEmit`, `npx eslint .`, `npx prettier --check .` and `npx jest` healthy in `apps/mobile`
+- `./scripts/qa.sh` runs all of the above
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/internal/app`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
+- Auth (`/auth/*`, `/me`, password reset, account deletion)
+- Profiles and photos (`/profile`, `/photos`, `/media/photos/:id`)
+- Discovery and matching (`/discovery`, likes, passes, matches)
+- Chat (`/conversations`, messages, read state, permissions, `/ws`)
 - Notifications (`/notifications`)
+- Moderation (`/blocks`, `/reports`)
 
 ---
 
@@ -171,17 +172,18 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
   - register
   - login
-  - users load
-  - posts load
-  - chat send/read
+  - onboarding (profile, photo, location)
+  - discovery loads, like, match
+  - chat send/read in real time
   - notifications read flow
+  - `npm run e2e:api` and `npm run e2e:web` cover this journey
 
 ---
 

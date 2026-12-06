@@ -2,9 +2,9 @@
 
 ## Responsibility
 
-- Implement and maintain backend authentication
-- Add JWT access token and refresh token flows
-- Keep sessions persisted in PostgreSQL
+- Implement and maintain backend authentication and account lifecycle
+- JWT access tokens (HS256, 15 min) checked against active sessions, rotating refresh tokens
+- Password reset codes, password change, account deletion (data and files)
 - Own auth middleware and auth endpoint behavior
 
 ## Constraints
@@ -19,8 +19,8 @@
 
 - Modify `services/api/internal/features/auth/**`
 - Add or update auth-related migrations under `services/api/internal/platform/db/migrations`
-- Update backend wiring in `services/api/cmd/api/main.go` when required for auth
-- Add or update auth integration tests
+- Update backend wiring in `services/api/internal/app/app.go` when required for auth
+- Add or update auth integration tests in `services/api/internal/app`
 
 ## Forbidden Actions
 

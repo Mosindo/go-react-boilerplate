@@ -26,6 +26,7 @@ import (
 
 	"example.com/api/internal/app"
 	"example.com/api/internal/features/auth"
+	"example.com/api/internal/features/matching"
 	"example.com/api/internal/features/profiles"
 	"example.com/api/internal/platform/config"
 	"example.com/api/internal/platform/db"
@@ -153,10 +154,16 @@ func main() {
 			log.Fatalf("account %s not found: %v", *likes, err)
 		}
 		liked := 0
+		var lastErr error
 		for _, id := range ids {
 			if _, err := svc.Matching.Like(ctx, id, targetID); err == nil {
 				liked++
+			} else if !errors.Is(err, matching.ErrAlreadySwiped) {
+				lastErr = err
 			}
+		}
+		if errors.Is(lastErr, matching.ErrTargetUnavailable) {
+			log.Fatalf("%s has no complete profile yet: finish onboarding in the app (profile + photo), then rerun", *likes)
 		}
 		log.Printf("%d demo members now like %s: like them back in the app to get matches", liked, *likes)
 	}
