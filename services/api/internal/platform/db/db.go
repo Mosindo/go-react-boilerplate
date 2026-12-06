@@ -5,9 +5,12 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"path"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -58,33 +61,108 @@ func ConnectWithRetry(ctx context.Context, databaseURL string, maxWait, retryInt
 	}
 }
 
+// RunMigrations applies embedded SQL migrations exactly once, in lexical order,
+// and records them in schema_migrations. Each migration runs in its own transaction.
+// A process-wide advisory lock prevents concurrent API instances from racing.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	files, err := migrationFiles()
 	if err != nil {
-		return fmt.Errorf("read embedded migrations: %w", err)
+		return err
 	}
 
-	var files []string
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if len(name) > 4 && name[len(name)-4:] == ".sql" {
-			files = append(files, "migrations/"+name)
-		}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
 	}
-	sort.Strings(files)
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockID); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrationLockID)
+	}()
+
+	if err := guardLegacySchema(ctx, conn.Conn()); err != nil {
+		return err
+	}
+
+	if _, err := conn.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
 
 	for _, file := range files {
+		version := strings.TrimSuffix(path.Base(file), ".sql")
+		var applied bool
+		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, version).Scan(&applied); err != nil {
+			return fmt.Errorf("check migration %s: %w", version, err)
+		}
+		if applied {
+			continue
+		}
+
 		sqlBytes, err := migrationsFS.ReadFile(file)
 		if err != nil {
 			return fmt.Errorf("read embedded migration %s: %w", file, err)
 		}
-		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
-			return fmt.Errorf("exec migration %s: %w", file, err)
+
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", version, err)
+		}
+		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("exec migration %s: %w", version, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, version); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: %w", version, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit migration %s: %w", version, err)
 		}
 	}
 
+	return nil
+}
+
+const migrationLockID = 727_001
+
+func migrationFiles() ([]string, error) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded migrations: %w", err)
+	}
+
+	var files []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		files = append(files, "migrations/"+e.Name())
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+// guardLegacySchema refuses to run on a database created by the former generic
+// boilerplate schema (untracked migrations), which is incompatible with this one.
+func guardLegacySchema(ctx context.Context, conn *pgx.Conn) error {
+	var legacy bool
+	err := conn.QueryRow(ctx, `
+		SELECT to_regclass('public.organizations') IS NOT NULL
+		   AND to_regclass('public.schema_migrations') IS NULL
+	`).Scan(&legacy)
+	if err != nil {
+		return fmt.Errorf("inspect schema: %w", err)
+	}
+	if legacy {
+		return fmt.Errorf("legacy boilerplate schema detected: reset the database (docker compose down -v) before starting the API")
+	}
 	return nil
 }

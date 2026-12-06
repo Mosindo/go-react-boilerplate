@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"example.com/api/internal/platform/httpx"
 	"example.com/api/internal/platform/logger"
 	"github.com/gin-gonic/gin"
 )
@@ -16,169 +17,176 @@ func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
 }
 
+const weakPasswordMessage = "Le mot de passe doit contenir 8 à 72 caractères, dont au moins une lettre et un chiffre."
+
 func (h *Handler) Register(c *gin.Context) {
 	var req RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.register.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.InvalidBody(c, err)
 		return
 	}
 
 	tokens, user, err := h.service.Register(c.Request.Context(), req.Email, req.Password, c.Request.UserAgent(), c.ClientIP())
 	if err != nil {
-		status := http.StatusInternalServerError
 		switch {
 		case errors.Is(err, ErrEmailExists):
-			status = http.StatusConflict
-			c.JSON(status, gin.H{"error": "email already exists"})
+			httpx.Fail(c, http.StatusConflict, "email_taken", "Un compte existe déjà avec cet e-mail.", nil)
+		case errors.Is(err, ErrWeakPassword):
+			httpx.BadRequest(c, "weak_password", weakPasswordMessage)
+		case errors.Is(err, ErrInvalidEmail):
+			httpx.BadRequest(c, "invalid_email", "Adresse e-mail invalide.")
 		default:
-			c.JSON(status, gin.H{"error": "could not create user"})
+			httpx.Internal(c, "auth.register", err)
 		}
-		logger.LogHandlerError(c, "auth.register", status, err)
 		return
 	}
 
-	status := http.StatusCreated
-	c.Header("Cache-Control", "no-store")
-	c.JSON(status, AuthResponse{
-		Token:        tokens.AccessToken,
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		User: MeResponse{
-			ID:             user.ID,
-			Email:          user.Email,
-			OrganizationID: user.OrganizationID,
-			CreatedAt:      user.CreatedAt,
-		},
-	})
-	logger.LogHandlerEvent(c, "auth.register.success", status, map[string]string{"created_user_id": user.ID})
+	h.writeSession(c, http.StatusCreated, tokens, user)
+	logger.LogHandlerEvent(c, "auth.register.success", http.StatusCreated, map[string]string{"created_user_id": user.ID})
 }
 
 func (h *Handler) Login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.login.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.InvalidBody(c, err)
 		return
 	}
 
 	tokens, user, err := h.service.Login(c.Request.Context(), req.Email, req.Password, c.Request.UserAgent(), c.ClientIP())
 	if err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrInvalidCredentials):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "invalid credentials"})
-		default:
-			c.JSON(status, gin.H{"error": "could not login"})
+		if errors.Is(err, ErrInvalidCredentials) {
+			httpx.Fail(c, http.StatusUnauthorized, "invalid_credentials", "E-mail ou mot de passe incorrect.", nil)
+			return
 		}
-		logger.LogHandlerError(c, "auth.login", status, err)
+		httpx.Internal(c, "auth.login", err)
 		return
 	}
-
-	status := http.StatusOK
-	c.Header("Cache-Control", "no-store")
-	c.JSON(status, AuthResponse{
-		Token:        tokens.AccessToken,
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		User: MeResponse{
-			ID:             user.ID,
-			Email:          user.Email,
-			OrganizationID: user.OrganizationID,
-			CreatedAt:      user.CreatedAt,
-		},
-	})
-	logger.LogHandlerEvent(c, "auth.login.success", status, map[string]string{"authenticated_user_id": user.ID})
+	h.writeSession(c, http.StatusOK, tokens, user)
 }
 
 func (h *Handler) Refresh(c *gin.Context) {
 	var req RefreshRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.refresh.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.InvalidBody(c, err)
 		return
 	}
 
 	tokens, user, err := h.service.Refresh(c.Request.Context(), req.RefreshToken, c.Request.UserAgent(), c.ClientIP())
 	if err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrInvalidRefreshToken):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "invalid refresh token"})
-		case errors.Is(err, ErrUserNotFound):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "user not found"})
-		default:
-			c.JSON(status, gin.H{"error": "could not refresh session"})
+		if errors.Is(err, ErrInvalidRefreshToken) || errors.Is(err, ErrUserNotFound) {
+			httpx.Fail(c, http.StatusUnauthorized, "invalid_refresh_token", "Session expirée. Reconnectez-vous.", nil)
+			return
 		}
-		logger.LogHandlerError(c, "auth.refresh", status, err)
+		httpx.Internal(c, "auth.refresh", err)
 		return
 	}
-
-	status := http.StatusOK
-	c.Header("Cache-Control", "no-store")
-	c.JSON(status, AuthResponse{
-		Token:        tokens.AccessToken,
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		User: MeResponse{
-			ID:             user.ID,
-			Email:          user.Email,
-			OrganizationID: user.OrganizationID,
-			CreatedAt:      user.CreatedAt,
-		},
-	})
-	logger.LogHandlerEvent(c, "auth.refresh.success", status, map[string]string{"authenticated_user_id": user.ID})
+	h.writeSession(c, http.StatusOK, tokens, user)
 }
 
 func (h *Handler) Logout(c *gin.Context) {
 	var req LogoutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.logout.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.InvalidBody(c, err)
 		return
 	}
-
-	if err := h.service.Logout(c.Request.Context(), req.RefreshToken); err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrInvalidRefreshToken):
-			status = http.StatusBadRequest
-			c.JSON(status, gin.H{"error": "invalid refresh token"})
-		default:
-			c.JSON(status, gin.H{"error": "could not logout"})
-		}
-		logger.LogHandlerError(c, "auth.logout", status, err)
+	if err := h.service.Logout(c.Request.Context(), req.RefreshToken); err != nil && !errors.Is(err, ErrInvalidRefreshToken) {
+		httpx.Internal(c, "auth.logout", err)
 		return
 	}
-
-	c.Header("Cache-Control", "no-store")
 	c.Status(http.StatusNoContent)
 }
 
-func (h *Handler) Me(c *gin.Context) {
-	userID := c.GetString("userID")
-	user, err := h.service.Me(c.Request.Context(), userID)
-	if err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrUserNotFound):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "user not found"})
-		default:
-			c.JSON(status, gin.H{"error": "could not fetch user"})
-		}
-		logger.LogHandlerError(c, "auth.me", status, err)
+func (h *Handler) ForgotPassword(c *gin.Context) {
+	var req ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.InvalidBody(c, err)
 		return
 	}
+	if err := h.service.RequestPasswordReset(c.Request.Context(), req.Email); err != nil {
+		httpx.Internal(c, "auth.forgot_password", err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"status": "sent"})
+}
 
+func (h *Handler) ResetPassword(c *gin.Context) {
+	var req ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.InvalidBody(c, err)
+		return
+	}
+	err := h.service.ResetPassword(c.Request.Context(), req.Email, req.Code, req.NewPassword)
+	switch {
+	case err == nil:
+		c.Status(http.StatusNoContent)
+	case errors.Is(err, ErrWeakPassword):
+		httpx.BadRequest(c, "weak_password", weakPasswordMessage)
+	case errors.Is(err, ErrInvalidResetCode):
+		httpx.BadRequest(c, "invalid_reset_code", "Code invalide ou expiré.")
+	default:
+		httpx.Internal(c, "auth.reset_password", err)
+	}
+}
+
+func (h *Handler) Me(c *gin.Context) {
+	user, err := h.service.Me(c.Request.Context(), httpx.UserID(c))
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			httpx.Fail(c, http.StatusUnauthorized, "invalid_token", "Session invalide.", nil)
+			return
+		}
+		httpx.Internal(c, "auth.me", err)
+		return
+	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, MeResponse{
-		ID:             user.ID,
-		Email:          user.Email,
-		OrganizationID: user.OrganizationID,
-		CreatedAt:      user.CreatedAt,
+	c.JSON(http.StatusOK, toMeResponse(user))
+}
+
+func (h *Handler) ChangePassword(c *gin.Context) {
+	var req ChangePasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.InvalidBody(c, err)
+		return
+	}
+	err := h.service.ChangePassword(c.Request.Context(), httpx.UserID(c), httpx.SessionID(c), req.CurrentPassword, req.NewPassword)
+	switch {
+	case err == nil:
+		c.Status(http.StatusNoContent)
+	case errors.Is(err, ErrInvalidCredentials):
+		httpx.Fail(c, http.StatusForbidden, "invalid_password", "Mot de passe actuel incorrect.", nil)
+	case errors.Is(err, ErrWeakPassword):
+		httpx.BadRequest(c, "weak_password", weakPasswordMessage)
+	default:
+		httpx.Internal(c, "auth.change_password", err)
+	}
+}
+
+func (h *Handler) DeleteAccount(c *gin.Context) {
+	var req DeleteAccountRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.InvalidBody(c, err)
+		return
+	}
+	userID := httpx.UserID(c)
+	err := h.service.DeleteAccount(c.Request.Context(), userID, req.Password)
+	switch {
+	case err == nil:
+		logger.LogHandlerEvent(c, "auth.account_deleted", http.StatusNoContent, map[string]string{"deleted_user_id": userID})
+		c.Status(http.StatusNoContent)
+	case errors.Is(err, ErrInvalidCredentials):
+		httpx.Fail(c, http.StatusForbidden, "invalid_password", "Mot de passe incorrect.", nil)
+	case errors.Is(err, ErrUserNotFound):
+		httpx.Fail(c, http.StatusUnauthorized, "invalid_token", "Session invalide.", nil)
+	default:
+		httpx.Internal(c, "auth.delete_account", err)
+	}
+}
+
+func (h *Handler) writeSession(c *gin.Context, status int, tokens Tokens, user User) {
+	c.Header("Cache-Control", "no-store")
+	c.JSON(status, AuthResponse{
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		User:         toMeResponse(user),
 	})
 }
