@@ -99,7 +99,8 @@ func NewRouter(opts Options, svc *Services) *gin.Engine {
 
 	auth.RegisterRoutes(r, auth.NewHandler(svc.Auth), requireUser, auth.Limits{
 		Credentials: limit(20, 15*time.Minute, middleware.KeyByIP),
-		Recovery:    limit(5, 15*time.Minute, middleware.KeyByIP),
+		Recovery:    limit(10, 15*time.Minute, middleware.KeyByIP),
+		Sensitive:   limit(10, time.Hour, middleware.KeyByUser),
 	})
 	profiles.RegisterRoutes(r, profiles.NewHandler(svc.Profiles), requireUser)
 	photos.RegisterRoutes(r, photos.NewHandler(svc.Photos), requireUser, limit(30, time.Hour, middleware.KeyByUser))

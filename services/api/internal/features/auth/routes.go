@@ -5,7 +5,8 @@ import "github.com/gin-gonic/gin"
 // Limits groups the abuse limiters applied to public auth endpoints.
 type Limits struct {
 	Credentials gin.HandlerFunc // register, login, refresh
-	Recovery    gin.HandlerFunc // forgot/reset password
+	Recovery    gin.HandlerFunc // forgot/reset password (per IP)
+	Sensitive   gin.HandlerFunc // password change, account deletion (per user)
 }
 
 func RegisterRoutes(r gin.IRouter, handler *Handler, requireUser gin.HandlerFunc, limits Limits) {
@@ -17,6 +18,6 @@ func RegisterRoutes(r gin.IRouter, handler *Handler, requireUser gin.HandlerFunc
 	r.POST("/auth/password/reset", limits.Recovery, handler.ResetPassword)
 
 	r.GET("/me", requireUser, handler.Me)
-	r.POST("/me/password", requireUser, limits.Recovery, handler.ChangePassword)
-	r.DELETE("/me", requireUser, limits.Recovery, handler.DeleteAccount)
+	r.POST("/me/password", requireUser, limits.Sensitive, handler.ChangePassword)
+	r.DELETE("/me", requireUser, limits.Sensitive, handler.DeleteAccount)
 }
