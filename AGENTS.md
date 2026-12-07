@@ -1,30 +1,30 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is **Lueur**, a 100% free dating application built on top of the former
+`go-react-saas` boilerplate (the founder explicitly requested this specialization).
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+A complete, free dating product: sign-up, profile with photos, discovery, likes,
+reciprocal matches, realtime chat, notifications, privacy controls, blocking,
+reporting and account deletion.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+Non-negotiable product rules:
+- no subscription, no paywall, no paid boost, no artificial like limit, no ads
+- rate limits exist only as anti-abuse protection
+- user safety and privacy come first (approximate distance only, 18+ only)
 
-Core reusable modules:
+Core modules:
 - auth
-- users
-- posts
-- comments
+- profiles
+- photos
+- matching
 - chat
 - notifications
-- files
+- safety
 
 ---
 
@@ -62,15 +62,15 @@ Target structure:
   - `db/`
   - `middleware/`
   - `logger/`
-  - `errors/`
+  - `httpx/`, `storage/`, `media/`, `urlsign/`, `mailer/`, `realtime/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
   - `notifications/`
+  - `safety/`
 
 Each feature should contain:
 - `handler.go`
@@ -130,12 +130,14 @@ Secrets:
 
 Required indexes:
 - `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `profiles (gender, birthdate) WHERE is_visible` and `profiles (latitude, longitude)`
+- `swipes (swiper_user_id, target_user_id)` (PK) and `swipes (target_user_id, swiper_user_id) WHERE like`
+- `matches (user_a_id, user_b_id)` (unique) and `matches (user_b_id, created_at)`
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)` (unique, deferrable)
+- `blocks (blocker_user_id, blocked_user_id)` and reverse
 
 ---
 
@@ -143,20 +145,24 @@ Required indexes:
 
 Before any backend delivery:
 
-- `gofmt ./...`
-- `go test ./...`
-- `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- `gofmt -l .` (must print nothing), `go vet ./...`
+- `go test ./...` (integration tests need `DATABASE_URL` or `DATABASE_URL_TEST`)
+- `go build ./cmd/api ./cmd/seed`
+- Frontend/API changes must also keep `npm ci`, `npm run typecheck`, `npm run lint`,
+  `npm run format:check` and `npm test` healthy in `apps/mobile`
+- End-to-end: `npm run e2e:api` and `npm run e2e:web` against a running API
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/main_integration_test.go`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
+- Auth (`/auth/*`, `/me`, password recovery and change, account deletion)
+- Profiles and photos (`/me/profile`, `/me/preferences`, `/me/location`, `/me/photos`)
+- Discovery and matching (`/discover`, `/swipes`, `/matches/:id`), including concurrent likes
+- Chat (`/conversations`, `/conversations/:id/messages`, read receipts, permissions)
+- Realtime (`/ws`)
 - Notifications (`/notifications`)
+- Safety (`/blocks`, `/reports`)
 
 ---
 
@@ -171,16 +177,16 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
-  - register
+  - register and complete onboarding (with a photo)
   - login
-  - users load
-  - posts load
-  - chat send/read
+  - discovery loads
+  - like -> match
+  - chat send/read (realtime)
   - notifications read flow
 
 ---
@@ -207,7 +213,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Reintroducing paid features, paywalls or ads
+- Exposing exact coordinates, birthdates or e-mails of other members
 
 ---
 

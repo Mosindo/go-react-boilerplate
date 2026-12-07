@@ -1,48 +1,75 @@
+# Native critical flow (Android/iOS) with Maestro: https://maestro.mobile.dev
+# Prerequisites: API running, app installed (expo run:android / a dev build),
+# and a partner who already liked TEST_EMAIL's account, e.g.:
+#   go run ./cmd/seed -count 10 -lat <lat> -lon <lon> -like <TEST_EMAIL>   (after sign-up)
+# Run: maestro test -e APP_ID=app.lueur.mobile -e TEST_EMAIL=you@test.invalid -e TEST_PASSWORD=Password123 e2e/maestro/critical-flow.yaml
 appId: ${APP_ID}
-name: go-react-saas Critical Flow
+name: Lueur critical flow
 ---
 - launchApp:
     clearState: true
-
-- assertVisible: Login
 - tapOn:
-    id: auth-email-input
+    id: welcome-register
+- tapOn:
+    id: register-email
 - inputText: ${TEST_EMAIL}
 - tapOn:
-    id: auth-password-input
+    id: register-password
 - inputText: ${TEST_PASSWORD}
+- hideKeyboard
 - tapOn:
-    id: auth-submit-button
+    id: register-adult
+- tapOn:
+    id: register-submit
 
+# Onboarding
+- tapOn:
+    id: onboarding-first-name
+- inputText: Maestro
+- tapOn:
+    id: onboarding-birthdate
+- inputText: "14031995"
+- hideKeyboard
+- tapOn:
+    id: gender-woman
+- tapOn:
+    id: onboarding-next
+- tapOn:
+    id: interested-man
+- tapOn:
+    id: onboarding-next
+- tapOn:
+    id: photo-add-0
+# The system photo picker differs per device: pick the first image.
+- tapOn:
+    index: 0
+    text: ".*"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: photo-slot-0
+    timeout: 30000
+- tapOn:
+    id: onboarding-next
+- tapOn:
+    id: onboarding-next
+- tapOn:
+    id: onboarding-skip-location
+
+# Discover -> like -> match -> chat
 - assertVisible:
-    id: home-screen
-
+    id: discover-screen
 - tapOn:
-    id: home-post-title-input
-- inputText: Maestro go-react-saas post
+    id: discover-like
+- extendedWaitUntil:
+    visible:
+      id: match-screen
+    timeout: 10000
 - tapOn:
-    id: home-post-body-input
-- inputText: Validating the generic home feed from the UI flow.
+    id: match-send-message
 - tapOn:
-    id: home-post-submit-button
-- assertVisible: Maestro go-react-saas post
-
-- tapOn: Chat
-- assertVisible:
-    id: chat-screen
-- tapOn: ${CONTACT_EMAIL}
+    id: chat-input
+- inputText: Bonjour depuis Maestro
 - tapOn:
-    id: chat-message-input
-- inputText: maestro ui ping
-- tapOn:
-    id: chat-send-button
-- assertVisible: maestro ui ping
-
-- tapOn: Notifications
-- assertVisible:
-    id: notifications-screen
-- assertVisible: ${NOTIFICATION_TITLE}
-
-- tapOn: Profile
-- assertVisible:
-    id: profile-screen
+    id: chat-send
+- assertVisible: Bonjour depuis Maestro
