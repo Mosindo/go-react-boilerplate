@@ -16,7 +16,7 @@ import { showToast } from "../../state/toast";
 import { useTheme } from "../../theme/ThemeProvider";
 import { Avatar, ConfirmDialog, EmptyState, ErrorState, Header, IconButton, Loading, Sheet, Text } from "../../ui";
 
-type Pending = { tempId: string; content: string; failed: boolean };
+type Pending = { tempId: string; content: string; failed: boolean; sentAt: number };
 type Row = { kind: "message"; message: Message } | { kind: "day"; label: string; key: string };
 
 export function ChatScreen({ navigation, route }: RootScreenProps<"Chat">) {
@@ -58,7 +58,7 @@ export function ChatScreen({ navigation, route }: RootScreenProps<"Chat">) {
   useEffect(markRead, [markRead]);
 
   const sendMessage = async (content: string, tempId: string) => {
-    setPending((p) => [...p.filter((x) => x.tempId !== tempId), { tempId, content, failed: false }]);
+    setPending((p) => [...p.filter((x) => x.tempId !== tempId), { tempId, content, failed: false, sentAt: Date.now() }]);
     try {
       const message = await chatApi.send(conversationId, content);
       queryClient.setQueryData<MessagesData>(keys.messages(conversationId), (d) => {
@@ -125,6 +125,14 @@ export function ChatScreen({ navigation, route }: RootScreenProps<"Chat">) {
 
   const lastMine = [...messages].reverse().find((m) => m.senderUserId === user?.id);
 
+  // The realtime echo of our own message can arrive before the HTTP response:
+  // hide the optimistic bubble as soon as the delivered copy is displayed.
+  const visiblePending = pending.filter(
+    (p) =>
+      p.failed ||
+      !messages.some((m) => m.senderUserId === user?.id && m.content === p.content && Date.parse(m.createdAt) >= p.sentAt - 60_000)
+  );
+
   const headerTitle = (
     <Pressable
       accessibilityRole="button"
@@ -169,7 +177,7 @@ export function ChatScreen({ navigation, route }: RootScreenProps<"Chat">) {
         onEndReachedThreshold={0.3}
         ListHeaderComponent={
           <View style={{ gap: 4 }}>
-            {pending
+            {visiblePending
               .slice()
               .reverse()
               .map((p) => (
