@@ -57,3 +57,6 @@ apps/mobile/.e2e/
 # Local uploaded media (UPLOAD_DIR default)
 services/api/data/
 data/uploads/
+
+# Web E2E artifacts
+apps/mobile/e2e/.output/
