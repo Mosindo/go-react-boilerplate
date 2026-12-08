@@ -3,117 +3,94 @@ package notifications
 import (
 	"context"
 	"errors"
-	"strings"
-	"unicode/utf8"
+	"log"
+	"time"
+
+	apperrors "example.com/api/internal/platform/errors"
+	"example.com/api/internal/platform/realtime"
 )
 
 var (
-	ErrTypeRequired  = errors.New("notification type required")
-	ErrTitleRequired = errors.New("notification title required")
-	ErrBodyRequired  = errors.New("notification body required")
-	ErrTypeTooLong   = errors.New("notification type too long")
-	ErrTitleTooLong  = errors.New("notification title too long")
-	ErrBodyTooLong   = errors.New("notification body too long")
+	ErrNotificationNotFound = apperrors.NotFound("notification_not_found", "notification not found")
+	ErrInvalidCursor        = apperrors.BadRequest("invalid_cursor", "invalid cursor")
+)
+
+const (
+	EventNotificationNew = "notification.new"
+	EventUnreadChanged   = "notification.unread"
 )
 
 type Service struct {
 	repo Repository
+	pub  realtime.Publisher
 }
 
-const (
-	defaultNotificationsLimit = 20
-	maxNotificationsLimit     = 100
-	maxNotificationTypeRunes  = 64
-	maxNotificationTitleRunes = 160
-	maxNotificationBodyRunes  = 1000
-)
-
-func NewService(repo Repository) *Service {
-	return &Service{repo: repo}
+func NewService(repo Repository, pub realtime.Publisher) *Service {
+	return &Service{repo: repo, pub: pub}
 }
 
-func (s *Service) ListByUser(ctx context.Context, userID string, limit, offset int) ([]Notification, error) {
-	normalizedLimit := normalizeNotificationsLimit(limit)
-	normalizedOffset := normalizeNotificationsOffset(offset)
-	notifications, err := s.repo.ListNotifications(ctx, userID, normalizedLimit, normalizedOffset)
+// Notify stores a notification and pushes it to the user's live connections.
+// Failures are logged, never propagated: a notification must not break the
+// business action (a match, a message) that triggered it.
+func (s *Service) Notify(ctx context.Context, in Input) {
+	n, err := s.repo.Upsert(ctx, in)
 	if err != nil {
-		return nil, err
+		log.Printf(`{"event":"notification_store_failed","type":%q,"error":%q}`, in.Type, err.Error())
+		return
 	}
-
-	payload := make([]Notification, 0, len(notifications))
-	for _, notification := range notifications {
-		payload = append(payload, mapStoredNotification(notification))
-	}
-	return payload, nil
+	s.pub.Publish(in.UserID, realtime.Event{Type: EventNotificationNew, Data: n})
 }
 
-func (s *Service) Create(ctx context.Context, userID, kind, title, body string) (Notification, error) {
-	normalizedType := strings.TrimSpace(kind)
-	if normalizedType == "" {
-		return Notification{}, ErrTypeRequired
-	}
-	if utf8.RuneCountInString(normalizedType) > maxNotificationTypeRunes {
-		return Notification{}, ErrTypeTooLong
-	}
-	normalizedTitle := strings.TrimSpace(title)
-	if normalizedTitle == "" {
-		return Notification{}, ErrTitleRequired
-	}
-	if utf8.RuneCountInString(normalizedTitle) > maxNotificationTitleRunes {
-		return Notification{}, ErrTitleTooLong
-	}
-	normalizedBody := strings.TrimSpace(body)
-	if normalizedBody == "" {
-		return Notification{}, ErrBodyRequired
-	}
-	if utf8.RuneCountInString(normalizedBody) > maxNotificationBodyRunes {
-		return Notification{}, ErrBodyTooLong
-	}
-
-	notification, err := s.repo.CreateNotification(ctx, userID, normalizedType, normalizedTitle, normalizedBody)
-	if err != nil {
-		return Notification{}, err
-	}
-	return mapStoredNotification(notification), nil
-}
-
-func (s *Service) MarkRead(ctx context.Context, userID, notificationID string) (Notification, error) {
-	notification, err := s.repo.MarkRead(ctx, userID, notificationID)
-	if err != nil {
-		if errors.Is(err, ErrNotificationNotFound) {
-			return Notification{}, ErrNotificationNotFound
+func (s *Service) List(ctx context.Context, userID, cursor string, limit int) (ListResponse, error) {
+	var before *time.Time
+	if cursor != "" {
+		t, err := time.Parse(time.RFC3339Nano, cursor)
+		if err != nil {
+			return ListResponse{}, ErrInvalidCursor
 		}
-		return Notification{}, err
+		before = &t
 	}
-	return mapStoredNotification(notification), nil
+	items, err := s.repo.List(ctx, userID, before, limit)
+	if err != nil {
+		return ListResponse{}, err
+	}
+	resp := ListResponse{Notifications: items}
+	if len(items) == limit {
+		next := items[len(items)-1].CreatedAt.Format(time.RFC3339Nano)
+		resp.NextCursor = &next
+	}
+	return resp, nil
 }
 
-func mapStoredNotification(notification StoredNotification) Notification {
-	return Notification{
-		ID:        notification.ID,
-		UserID:    notification.UserID,
-		Type:      notification.Type,
-		Title:     notification.Title,
-		Body:      notification.Body,
-		IsRead:    notification.IsRead,
-		CreatedAt: notification.CreatedAt,
-		ReadAt:    notification.ReadAt,
-	}
+func (s *Service) UnreadCount(ctx context.Context, userID string) (int, error) {
+	return s.repo.UnreadCount(ctx, userID)
 }
 
-func normalizeNotificationsLimit(limit int) int {
-	if limit <= 0 {
-		return defaultNotificationsLimit
+func (s *Service) MarkRead(ctx context.Context, userID, id string) error {
+	if err := s.repo.MarkRead(ctx, userID, id); err != nil {
+		if errors.Is(err, errRepoNotFound) {
+			return ErrNotificationNotFound
+		}
+		return err
 	}
-	if limit > maxNotificationsLimit {
-		return maxNotificationsLimit
-	}
-	return limit
+	s.pub.Publish(userID, realtime.Event{Type: EventUnreadChanged})
+	return nil
 }
 
-func normalizeNotificationsOffset(offset int) int {
-	if offset < 0 {
-		return 0
+func (s *Service) MarkAllRead(ctx context.Context, userID string) error {
+	if err := s.repo.MarkAllRead(ctx, userID); err != nil {
+		return err
 	}
-	return offset
+	s.pub.Publish(userID, realtime.Event{Type: EventUnreadChanged})
+	return nil
+}
+
+// MarkRefRead clears the grouped notification of a reference (e.g. a chat that
+// has just been read).
+func (s *Service) MarkRefRead(ctx context.Context, userID, kind, refID string) {
+	if err := s.repo.MarkRefRead(ctx, userID, kind, refID); err != nil {
+		log.Printf(`{"event":"notification_mark_ref_failed","error":%q}`, err.Error())
+		return
+	}
+	s.pub.Publish(userID, realtime.Event{Type: EventUnreadChanged})
 }

@@ -1,59 +1,75 @@
 package chat
 
-import "time"
+import (
+	"time"
 
-type ChatMessagePreview struct {
-	Content   string
-	CreatedAt time.Time
-}
+	"example.com/api/internal/features/profiles"
+)
 
-type ChatSummary struct {
-	UserID        string
-	UserEmail     string
-	UserCreatedAt time.Time
-	LastMessage   *ChatMessagePreview
-}
+const (
+	MaxMessageRunes = 2000
 
-type ChatMessage struct {
-	ID              string
-	SenderUserID    string
-	RecipientUserID string
-	Content         string
-	CreatedAt       time.Time
-}
+	EventMessageNew  = "message.new"
+	EventMessageRead = "message.read"
+	EventMatchEnded  = "match.ended"
+)
 
-type UserResponse struct {
+type Message struct {
 	ID        string    `json:"id"`
-	Email     string    `json:"email"`
+	MatchID   string    `json:"matchId"`
+	SenderID  string    `json:"senderId"`
+	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-type ChatMessagePreviewResponse struct {
-	Content   string    `json:"content"`
-	CreatedAt time.Time `json:"createdAt"`
+type MatchSummary struct {
+	ID          string           `json:"id"`
+	CreatedAt   time.Time        `json:"createdAt"`
+	User        profiles.Summary `json:"user"`
+	LastMessage *Message         `json:"lastMessage"`
+	UnreadCount int              `json:"unreadCount"`
 }
 
-type ChatSummaryResponse struct {
-	User        UserResponse                `json:"user"`
-	LastMessage *ChatMessagePreviewResponse `json:"lastMessage,omitempty"`
+type MatchesResponse struct {
+	Matches    []MatchSummary `json:"matches"`
+	NextCursor *string        `json:"nextCursor"`
 }
 
-type ChatsResponse struct {
-	Chats []ChatSummaryResponse `json:"chats"`
+type MessagesResponse struct {
+	// Messages are ordered newest first.
+	Messages []Message `json:"messages"`
+	// OtherLastReadAt lets clients render read receipts: a message sent by the
+	// viewer is read when its createdAt <= OtherLastReadAt.
+	OtherLastReadAt *time.Time `json:"otherLastReadAt"`
+	NextCursor      *string    `json:"nextCursor"`
 }
 
 type SendMessageRequest struct {
-	Content string `json:"content" binding:"required,max=2000"`
+	Body string `json:"body" binding:"required"`
 }
 
-type ChatMessageResponse struct {
-	ID              string    `json:"id"`
-	SenderUserID    string    `json:"senderUserId"`
-	RecipientUserID string    `json:"recipientUserId"`
-	Content         string    `json:"content"`
-	CreatedAt       time.Time `json:"createdAt"`
+type ReadEvent struct {
+	MatchID string    `json:"matchId"`
+	UserID  string    `json:"userId"`
+	ReadAt  time.Time `json:"readAt"`
 }
 
-type ChatMessagesResponse struct {
-	Messages []ChatMessageResponse `json:"messages"`
+type MatchEndedEvent struct {
+	MatchID string `json:"matchId"`
+}
+
+type matchRow struct {
+	ID          string
+	OtherUserID string
+	CreatedAt   time.Time
+	ActivityAt  time.Time
+	LastMessage *Message
+	UnreadCount int
+}
+
+type membership struct {
+	MatchID         string
+	OtherUserID     string
+	CreatedAt       time.Time
+	OtherLastReadAt *time.Time
 }

@@ -1,35 +1,43 @@
 package notifications
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
+
+const (
+	TypeMatch   = "match"
+	TypeMessage = "message"
+)
 
 type Notification struct {
-	ID        string
-	UserID    string
-	Type      string
-	Title     string
-	Body      string
-	IsRead    bool
-	CreatedAt time.Time
-	ReadAt    *time.Time
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`
+	Title     string          `json:"title"`
+	Body      string          `json:"body"`
+	Data      json.RawMessage `json:"data"`
+	IsRead    bool            `json:"isRead"`
+	CreatedAt time.Time       `json:"createdAt"`
+	ReadAt    *time.Time      `json:"readAt"`
 }
 
-type NotificationResponse struct {
-	ID        string     `json:"id"`
-	UserID    string     `json:"userId"`
-	Type      string     `json:"type"`
-	Title     string     `json:"title"`
-	Body      string     `json:"body"`
-	IsRead    bool       `json:"isRead"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ReadAt    *time.Time `json:"readAt,omitempty"`
+// Input is what other features hand to Notify.
+type Input struct {
+	UserID string
+	Type   string
+	// RefID groups notifications: while unread, a new notification with the same
+	// (user, type, ref) replaces the previous one instead of piling up.
+	RefID string
+	Title string
+	Body  string
+	Data  map[string]string
 }
 
-type NotificationsResponse struct {
-	Notifications []NotificationResponse `json:"notifications"`
+type ListResponse struct {
+	Notifications []Notification `json:"notifications"`
+	NextCursor    *string        `json:"nextCursor"`
 }
 
-type CreateNotificationRequest struct {
-	Type  string `json:"type" binding:"required,max=64"`
-	Title string `json:"title" binding:"required,max=160"`
-	Body  string `json:"body" binding:"required,max=1000"`
+type UnreadCountResponse struct {
+	Count int `json:"count"`
 }

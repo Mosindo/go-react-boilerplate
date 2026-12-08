@@ -53,3 +53,7 @@ docker-data/
 # Mobile e2e runtime artifacts
 apps/mobile/.e2e/
 
+
+# Local uploaded media (UPLOAD_DIR default)
+services/api/data/
+data/uploads/
