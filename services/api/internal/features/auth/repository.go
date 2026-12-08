@@ -34,6 +34,7 @@ type StoredPasswordReset struct {
 	Attempts  int
 	ExpiresAt time.Time
 	UsedAt    *time.Time
+	CreatedAt time.Time
 }
 
 type Repository interface {
@@ -282,12 +283,12 @@ func (r *PGRepository) CreatePasswordReset(ctx context.Context, userID, codeHash
 func (r *PGRepository) GetLatestPasswordReset(ctx context.Context, userID string) (StoredPasswordReset, error) {
 	var reset StoredPasswordReset
 	err := r.dbPool.QueryRow(ctx, `
-		SELECT id, code_hash, attempts, expires_at, used_at
+		SELECT id, code_hash, attempts, expires_at, used_at, created_at
 		FROM password_resets
 		WHERE user_id = $1
 		ORDER BY created_at DESC
 		LIMIT 1
-	`, userID).Scan(&reset.ID, &reset.CodeHash, &reset.Attempts, &reset.ExpiresAt, &reset.UsedAt)
+	`, userID).Scan(&reset.ID, &reset.CodeHash, &reset.Attempts, &reset.ExpiresAt, &reset.UsedAt, &reset.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return StoredPasswordReset{}, ErrRepositoryNotFound

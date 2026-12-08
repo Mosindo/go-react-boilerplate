@@ -2,8 +2,8 @@
 
 ## Responsibility
 
-- Integrate React Query into the mobile frontend
-- Implement auth hooks such as `useAuth`, `useLogin`, `useRegister`, and `useCurrentUser`
+- Maintain the Expo client (screens, navigation, design system in `src/ui` and `src/theme`)
+- Keep data access in `src/api` (client, domain modules, React Query hooks) and session logic in `src/auth`
 - Connect hooks through the existing API client abstraction
 - Handle loading, error, and session state coherently
 

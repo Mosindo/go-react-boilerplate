@@ -78,7 +78,10 @@ export function ForgotPasswordScreen({ navigation, route }: Props) {
           </>
         ) : (
           <>
-            <Text tone="muted">If an account exists for {email.trim()}, a code is on its way. It expires in 15 minutes.</Text>
+            <Text tone="muted">
+              If an account exists for {email.trim()}, a code is on its way. It expires in 15 minutes; you can ask for a new one after a
+              minute.
+            </Text>
             <TextField
               label="6-digit code"
               value={code}

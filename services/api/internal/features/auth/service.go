@@ -37,6 +37,7 @@ const (
 	refreshTokenTTL      = 30 * 24 * time.Hour
 	resetCodeTTL         = 15 * time.Minute
 	maxResetCodeAttempts = 5
+	resetCodeCooldown    = time.Minute
 	maxPasswordBytes     = 72 // bcrypt limit
 )
 
@@ -192,6 +193,13 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 		if errors.Is(err, ErrRepositoryNotFound) {
 			return nil
 		}
+		return err
+	}
+
+	// Per-account cooldown: prevents flooding someone's inbox from many IPs.
+	if last, err := s.repo.GetLatestPasswordReset(ctx, stored.User.ID); err == nil && s.now().Sub(last.CreatedAt) < resetCodeCooldown {
+		return nil
+	} else if err != nil && !errors.Is(err, ErrRepositoryNotFound) {
 		return err
 	}
 

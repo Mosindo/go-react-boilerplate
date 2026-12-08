@@ -122,6 +122,13 @@ func TestPasswordResetLocksAfterTooManyAttempts(t *testing.T) {
 		env.expect(env.do(http.MethodPost, "/auth/password/reset", map[string]string{"email": s.User.Email, "code": wrong, "newPassword": "newpassword1"}, ""), http.StatusBadRequest)
 	}
 	env.expect(env.do(http.MethodPost, "/auth/password/reset", map[string]string{"email": s.User.Email, "code": code, "newPassword": "newpassword1"}, ""), http.StatusBadRequest)
+
+	// Asking again right away does not send a new code (per-account cooldown).
+	delete(env.mailer.sent, s.User.Email)
+	env.expect(env.do(http.MethodPost, "/auth/password/forgot", map[string]string{"email": s.User.Email}, ""), http.StatusAccepted)
+	if _, sent := env.mailer.sent[s.User.Email]; sent {
+		t.Fatal("a second code must not be sent within the cooldown")
+	}
 }
 
 func TestProfileOnboardingAndPrivacy(t *testing.T) {

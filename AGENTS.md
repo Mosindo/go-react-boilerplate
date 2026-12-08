@@ -1,30 +1,26 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is `Lueur`, a free dating application (Expo mobile/web client + Go API).
+It was built on top of the former `go-react-saas` boilerplate and keeps its architecture.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+A dating app that is 100% free for its users:
+- no subscription, no paywall, no paid boost, no artificial like limit, no mandatory ads
+- every essential feature available to everyone
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
-
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
-- chat
+Core modules:
+- auth (accounts, sessions, password recovery, account deletion)
+- profiles (profile, preferences, interests, coarse location, privacy)
+- photos
+- discovery (candidates, likes/passes, matches)
+- chat (conversations on matches, read receipts)
+- safety (blocks, reports)
 - notifications
-- files
+- realtime (WebSocket events)
 
 ---
 
@@ -65,12 +61,13 @@ Target structure:
   - `errors/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
+  - `realtime/`
 
 Each feature should contain:
 - `handler.go`
@@ -117,6 +114,7 @@ Secrets:
   - `DATABASE_URL`
   - `JWT_SECRET`
   - `PORT` (default `8080`)
+  - optional: `UPLOAD_DIR`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`, `SMTP_*`, `APP_ENV` (see `.env.example`)
 
 ---
 
@@ -129,13 +127,14 @@ Secrets:
 - Keep common API paths O(n) over page size
 
 Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
-- `conversation_participants (conversation_id, user_id)`
-- `messages (conversation_id, created_at)`
-- `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `users.email` (unique)
+- `swipes (swiper_id, target_id)` (PK) and `swipes (target_id, action, swiper_id)`
+- `matches (user_low_id, user_high_id)` (unique) and `matches (user_high_id)`
+- `match_members (user_id, match_id)`
+- `messages (match_id, created_at, id)`
+- `notifications (user_id, created_at, id)`
+- `photos (user_id, position)`
+- `blocks (blocked_id, blocker_id)`
 
 ---
 
@@ -150,13 +149,15 @@ Before any backend delivery:
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/integration_test.go`, run with `DATABASE_URL_TEST`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth (`/auth/*`, `/me`), password reset, account deletion
+- Profiles & photos (`/me/profile`, `/me/photos`, `/media/photos/:id`)
+- Discovery & matching (`/discovery/candidates`, `/discovery/swipes`), including concurrent mutual likes
+- Chat (`/matches`, `/matches/:id/messages`, `/matches/:id/read`) and permissions
+- Safety (`/blocks`, `/reports`), notifications (`/notifications`), realtime WebSocket
+
+`scripts/qa.sh` runs the whole gate. The web UI E2E (`apps/mobile/e2e/web-critical-flow.cjs`) covers the critical user path.
 
 ---
 
@@ -171,15 +172,14 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
-  - register
-  - login
-  - users load
-  - posts load
+  - register / login
+  - onboarding (profile + photo)
+  - discovery loads, like, match
   - chat send/read
   - notifications read flow
 
@@ -207,7 +207,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Introducing paid features, paywalls or like limits (the product is free by design)
+- Exposing exact user coordinates, e-mails or birthdates to other users
 
 ---
 
