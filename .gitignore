@@ -54,3 +54,6 @@ docker-data/
 apps/mobile/.e2e/
 
 services/api/api
+
+# Local uploads
+data/
