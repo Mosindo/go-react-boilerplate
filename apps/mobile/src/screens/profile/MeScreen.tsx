@@ -47,7 +47,7 @@ export default function MeScreen() {
           <View style={[styles.paused, { backgroundColor: colors.surfaceAlt }]}>
             <Ionicons color={colors.textMuted} name="pause-circle-outline" size={16} />
             <Text tone="muted" variant="caption">
-              Profil en pause : vous nâapparaissez pas dans la découverte
+              Profil en pause : vous n’apparaissez pas dans la découverte
             </Text>
           </View>
         ) : null}

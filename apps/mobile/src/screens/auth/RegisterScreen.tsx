@@ -60,7 +60,7 @@ export default function RegisterScreen(_: AuthScreenProps<"Register">) {
       />
       <ToggleRow
         description="Lueur est réservée aux adultes."
-        label="Jâai 18 ans ou plus"
+        label="J’ai 18 ans ou plus"
         onChange={setAdult}
         testID="register-adult"
         value={adult}

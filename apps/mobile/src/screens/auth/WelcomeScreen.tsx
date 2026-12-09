@@ -15,7 +15,7 @@ export default function WelcomeScreen({ navigation }: AuthScreenProps<"Welcome">
         <>
           <Button label="Créer un compte" onPress={() => navigation.navigate("Register")} testID="welcome-register" />
           <Button
-            label="Jâai déjà un compte"
+            label="J’ai déjà un compte"
             onPress={() => navigation.navigate("Login")}
             testID="welcome-login"
             variant="secondary"

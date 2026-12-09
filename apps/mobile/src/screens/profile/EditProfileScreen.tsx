@@ -65,7 +65,7 @@ function Form({ data, onDone }: { data: OwnProfileResponse; onDone: () => void }
       />
       <TextField label="Métier" maxLength={80} onChangeText={setJobTitle} value={jobTitle} />
       <TextField label="Ville" maxLength={80} onChangeText={setCity} value={city} />
-      <Text variant="label">Centres dâintérêt</Text>
+      <Text variant="label">Centres d’intérêt</Text>
       <InterestPicker onChange={setInterests} value={interests} />
     </Screen>
   );

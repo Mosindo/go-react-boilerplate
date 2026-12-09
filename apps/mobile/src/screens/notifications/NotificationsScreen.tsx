@@ -50,7 +50,7 @@ export default function NotificationsScreen() {
         <EmptyState
           icon="notifications-outline"
           message="Vos nouveaux matchs et messages apparaîtront ici."
-          title="Rien de neuf pour lâinstant"
+          title="Rien de neuf pour l’instant"
         />
       ) : (
         <FlatList

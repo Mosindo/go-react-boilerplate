@@ -245,7 +245,7 @@ export default function OnboardingScreen({ data, onFinish }: { data: OwnProfileR
         <>
           <Text variant="title">Vos plus belles photos</Text>
           <Text tone="muted">
-            Ajoutez au moins une photo où lâon voit bien votre visage. La première est votre photo principale.
+            Ajoutez au moins une photo où l’on voit bien votre visage. La première est votre photo principale.
           </Text>
           <PhotoManager photos={data.photos} />
         </>
@@ -266,7 +266,7 @@ export default function OnboardingScreen({ data, onFinish }: { data: OwnProfileR
           />
           <TextField label="Métier (facultatif)" maxLength={80} onChangeText={setJobTitle} value={jobTitle} />
           <TextField label="Ville (facultatif)" maxLength={80} onChangeText={setCity} value={city} />
-          <Text variant="label">Centres dâintérêt</Text>
+          <Text variant="label">Centres d’intérêt</Text>
           <InterestPicker onChange={setInterests} value={interests} />
         </>
       ) : null}
@@ -275,8 +275,8 @@ export default function OnboardingScreen({ data, onFinish }: { data: OwnProfileR
         <>
           <Text variant="title">Rencontrer près de chez vous</Text>
           <Text tone="muted">
-            Lueur utilise votre position uniquement quand vous le demandez, lâarrondit à environ 1 km avant de lâenregistrer et
-            nâaffiche aux autres quâune distance approximative. Votre adresse et vos coordonnées ne sont jamais montrées.
+            Lueur utilise votre position uniquement quand vous le demandez, l’arrondit à environ 1 km avant de l’enregistrer et
+            n’affiche aux autres qu’une distance approximative. Votre adresse et vos coordonnées ne sont jamais montrées.
           </Text>
         </>
       ) : null}

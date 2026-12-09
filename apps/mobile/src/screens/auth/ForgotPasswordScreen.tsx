@@ -31,7 +31,7 @@ export default function ForgotPasswordScreen({ navigation }: AuthScreenProps<"Fo
     <Screen footer={<Button label="Recevoir un code" loading={loading} onPress={submit} />} scroll>
       <Text variant="title">Mot de passe oublié</Text>
       <Text tone="muted">
-        Indiquez lâemail de votre compte. Si un compte existe, vous recevrez un code de réinitialisation valable 30 minutes.
+        Indiquez l’email de votre compte. Si un compte existe, vous recevrez un code de réinitialisation valable 30 minutes.
       </Text>
       <TextField
         autoCapitalize="none"
@@ -42,7 +42,7 @@ export default function ForgotPasswordScreen({ navigation }: AuthScreenProps<"Fo
         onChangeText={setEmail}
         value={email}
       />
-      <Button label="Jâai déjà un code" onPress={() => navigation.navigate("ResetPassword", {})} variant="ghost" />
+      <Button label="J’ai déjà un code" onPress={() => navigation.navigate("ResetPassword", {})} variant="ghost" />
     </Screen>
   );
 }

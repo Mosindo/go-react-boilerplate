@@ -59,7 +59,7 @@ export default function SettingsScreen({ navigation }: AppScreenProps<"Settings"
       <Text tone="muted" variant="caption">
         {located
           ? "Une position approximative (arrondie à ~1 km) est enregistrée."
-          : "Aucune position enregistrée : la distance nâest pas utilisée pour vos suggestions."}
+          : "Aucune position enregistrée : la distance n’est pas utilisée pour vos suggestions."}
       </Text>
       <Button
         icon="locate-outline"

@@ -55,7 +55,7 @@ export function ProfileFacts({ profile }: { profile: PublicProfile }) {
       {profile.interests.length > 0 ? (
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <Text tone="muted" variant="label">
-            Centres dâintérêt
+            Centres d’intérêt
           </Text>
           <View style={styles.chips}>
             {profile.interests.map((i) => (

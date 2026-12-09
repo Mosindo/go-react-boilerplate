@@ -42,7 +42,7 @@ export default function ProfileDetailScreen({ route, navigation }: AppScreenProp
         <EmptyState
           actionLabel="Réessayer"
           icon="person-remove-outline"
-          message="Ce profil nâest plus disponible."
+          message="Ce profil n’est plus disponible."
           onAction={() => refetch()}
           title="Profil introuvable"
         />

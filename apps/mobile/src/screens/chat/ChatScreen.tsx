@@ -113,7 +113,7 @@ export default function ChatScreen({ route, navigation }: AppScreenProps<"Chat">
         <EmptyState
           actionLabel="Retour"
           icon="chatbubbles-outline"
-          message="Cette conversation nâest plus disponible."
+          message="Cette conversation n’est plus disponible."
           onAction={() => navigation.goBack()}
           title="Conversation fermée"
         />

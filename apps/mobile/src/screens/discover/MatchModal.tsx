@@ -22,7 +22,7 @@ export function MatchModal({
       <View style={[styles.backdrop, { backgroundColor: colors.scrim }]} testID="match-modal">
         <LinearGradient colors={[colors.accent, colors.primary]} style={styles.glow} />
         <Text center tone="inverse" variant="display">
-          Câest un match !
+          C’est un match !
         </Text>
         <Text center style={styles.sub} tone="inverse">
           Vous et {match?.profile.firstName} vous êtes plu mutuellement.

@@ -85,7 +85,7 @@ export const SwipeCard = forwardRef<SwipeCardHandle, Props>(function SwipeCard({
         pointerEvents="none"
         style={[styles.stamp, styles.stampLike, { opacity: likeOpacity, borderColor: colors.like }]}
       >
-        <Text style={[styles.stampText, { color: colors.like }]}>JâAIME</Text>
+        <Text style={[styles.stampText, { color: colors.like }]}>J’AIME</Text>
       </Animated.View>
       <Animated.View
         pointerEvents="none"

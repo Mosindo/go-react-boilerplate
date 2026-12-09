@@ -8,10 +8,10 @@ import { Chip, Text } from "../ui";
 export function InterestPicker({ value, onChange }: { value: string[]; onChange: (next: string[]) => void }) {
   const { data, isLoading, isError } = useInterests();
   if (isLoading) {
-    return <Text tone="muted">Chargement des centres dâintérêt…</Text>;
+    return <Text tone="muted">Chargement des centres d’intérêt…</Text>;
   }
   if (isError || !data) {
-    return <Text tone="danger">Impossible de charger les centres dâintérêt.</Text>;
+    return <Text tone="danger">Impossible de charger les centres d’intérêt.</Text>;
   }
   const full = value.length >= MAX_INTERESTS;
   return (
