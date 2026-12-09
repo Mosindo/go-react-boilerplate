@@ -39,7 +39,11 @@ function subscribe(listener: () => void) {
 }
 
 export function ToastHost() {
-  const toast = useSyncExternalStore(subscribe, () => current, () => current);
+  const toast = useSyncExternalStore(
+    subscribe,
+    () => current,
+    () => current
+  );
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const opacity = useRef(new Animated.Value(0)).current;

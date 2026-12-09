@@ -13,7 +13,14 @@ export type ScreenProps = {
 };
 
 /** Page shell: safe areas, keyboard avoidance, readable max width on tablets/web. */
-export function Screen({ children, scroll = false, edges = ["top", "left", "right"], contentStyle, footer, testID }: ScreenProps) {
+export function Screen({
+  children,
+  scroll = false,
+  edges = ["top", "left", "right"],
+  contentStyle,
+  footer,
+  testID
+}: ScreenProps) {
   const { colors } = useTheme();
   const body = scroll ? (
     <ScrollView

@@ -25,7 +25,10 @@ test("relative time", () => {
 
 test("mergeUnique keeps order and skips seen/excluded keys", () => {
   const merged = mergeUnique([{ id: "a" }], [{ id: "a" }, { id: "b" }, { id: "c" }], (x) => x.id, new Set(["c"]));
-  assert.deepEqual(merged.map((x) => x.id), ["a", "b"]);
+  assert.deepEqual(
+    merged.map((x) => x.id),
+    ["a", "b"]
+  );
 });
 
 test("move reorders immutably", () => {

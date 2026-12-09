@@ -1,5 +1,13 @@
 import React from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  View,
+  type PressableProps,
+  type StyleProp,
+  type ViewStyle
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { radii, spacing, useTheme } from "../theme";
 import { Text } from "./Text";
