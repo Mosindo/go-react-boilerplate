@@ -4,167 +4,190 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"example.com/api/internal/features/profiles"
+	apperr "example.com/api/internal/platform/errors"
+	"example.com/api/internal/platform/httpx"
+	"example.com/api/internal/platform/realtime"
 )
 
 var (
-	ErrUserNotFound         = errors.New("user not found")
-	ErrValidateChatTarget   = errors.New("could not validate chat target")
-	ErrMessageContentNeeded = errors.New("message content required")
+	ErrConversationNotFound = apperr.NotFound("conversation_not_found", "conversation introuvable")
+	ErrEmptyMessage         = apperr.BadRequest("empty_message", "le message est vide")
+	ErrMessageTooLong       = apperr.BadRequest("message_too_long", "message trop long (2000 caractères maximum)")
 )
+
+type PhotoResolver interface {
+	PrimaryPhotoURLs(ctx context.Context, userIDs []string) (map[string]string, error)
+}
+
+type Notifier interface {
+	NotifyMessage(ctx context.Context, userID, actorID, actorName, conversationID string)
+	ConversationRead(ctx context.Context, userID, conversationID string)
+}
 
 type Service struct {
-	repo Repository
+	repo      Repository
+	photos    PhotoResolver
+	notifier  Notifier
+	publisher realtime.Publisher
+	now       func() time.Time
 }
 
-const (
-	defaultChatsLimit        = 20
-	maxChatsLimit            = 100
-	defaultChatMessagesLimit = 200
-	maxChatMessagesLimit     = 500
-)
-
-func NewService(repo Repository) *Service {
-	return &Service{repo: repo}
+func NewService(repo Repository, photos PhotoResolver, notifier Notifier, publisher realtime.Publisher) *Service {
+	return &Service{repo: repo, photos: photos, notifier: notifier, publisher: publisher, now: time.Now}
 }
 
-func (s *Service) ListChats(ctx context.Context, organizationID, userID string) ([]ChatSummary, error) {
-	chats, err := s.repo.ListChats(ctx, organizationID, userID)
+func (s *Service) List(ctx context.Context, userID string, limit, offset int) ([]Conversation, error) {
+	rows, err := s.repo.ListConversations(ctx, userID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
-
-	payload := make([]ChatSummary, 0, len(chats))
-	for _, chat := range chats {
-		item := ChatSummary{
-			UserID:        chat.UserID,
-			UserEmail:     chat.UserEmail,
-			UserCreatedAt: chat.UserCreatedAt,
-		}
-		if chat.LastMessage != nil {
-			item.LastMessage = &ChatMessagePreview{
-				Content:   chat.LastMessage.Content,
-				CreatedAt: chat.LastMessage.CreatedAt,
-			}
-		}
-		payload = append(payload, item)
-	}
-
-	return payload, nil
+	return s.decorate(ctx, rows)
 }
 
-func (s *Service) ListChatsWithPagination(ctx context.Context, organizationID, userID string, limit, offset int) ([]ChatSummary, error) {
-	normalizedLimit := normalizeChatsLimit(limit)
-	normalizedOffset := normalizeChatsOffset(offset)
-	chats, err := s.repo.ListChatsWithPagination(ctx, organizationID, userID, normalizedLimit, normalizedOffset)
+func (s *Service) Get(ctx context.Context, userID, conversationID string) (Conversation, error) {
+	row, err := s.repo.GetConversation(ctx, userID, conversationID)
 	if err != nil {
-		return nil, err
-	}
-
-	payload := make([]ChatSummary, 0, len(chats))
-	for _, chat := range chats {
-		item := ChatSummary{
-			UserID:        chat.UserID,
-			UserEmail:     chat.UserEmail,
-			UserCreatedAt: chat.UserCreatedAt,
+		if errors.Is(err, ErrRepositoryNotFound) {
+			return Conversation{}, ErrConversationNotFound
 		}
-		if chat.LastMessage != nil {
-			item.LastMessage = &ChatMessagePreview{
-				Content:   chat.LastMessage.Content,
-				CreatedAt: chat.LastMessage.CreatedAt,
-			}
+		return Conversation{}, err
+	}
+	out, err := s.decorate(ctx, []conversationRow{row})
+	if err != nil {
+		return Conversation{}, err
+	}
+	return out[0], nil
+}
+
+func (s *Service) Messages(ctx context.Context, userID, conversationID string, before *httpx.Cursor, limit int) (MessagesResponse, error) {
+	m, err := s.member(ctx, userID, conversationID)
+	if err != nil {
+		return MessagesResponse{}, err
+	}
+	list, err := s.repo.ListMessages(ctx, conversationID, m.ClearedAt, before, limit)
+	if err != nil {
+		return MessagesResponse{}, err
+	}
+	resp := MessagesResponse{Messages: list, OtherLastReadAt: m.OtherReadAt}
+	if len(list) == limit {
+		cursor := httpx.EncodeCursor(list[0].CreatedAt, list[0].ID)
+		resp.NextCursor = &cursor
+	}
+	return resp, nil
+}
+
+// Send stores a message, pushes it in real time to both members and
+// refreshes the recipient's notification.
+func (s *Service) Send(ctx context.Context, userID, conversationID, body string) (Message, error) {
+	text, err := NormalizeMessage(body)
+	if err != nil {
+		return Message{}, err
+	}
+	m, err := s.member(ctx, userID, conversationID)
+	if err != nil {
+		return Message{}, err
+	}
+	msg, err := s.repo.InsertMessage(ctx, conversationID, userID, text)
+	if err != nil {
+		return Message{}, err
+	}
+	event := realtime.Event{Type: realtime.EventMessageCreated, Data: msg}
+	s.publisher.Publish(m.OtherUserID, event)
+	s.publisher.Publish(userID, event)
+
+	name, err := s.repo.FirstName(ctx, userID)
+	if err == nil {
+		s.notifier.NotifyMessage(ctx, m.OtherUserID, userID, name, conversationID)
+	}
+	return msg, nil
+}
+
+func (s *Service) MarkRead(ctx context.Context, userID, conversationID string) error {
+	m, err := s.member(ctx, userID, conversationID)
+	if err != nil {
+		return err
+	}
+	at, err := s.repo.MarkRead(ctx, userID, conversationID)
+	if err != nil {
+		if errors.Is(err, ErrRepositoryNotFound) {
+			return ErrConversationNotFound
 		}
-		payload = append(payload, item)
+		return err
 	}
-
-	return payload, nil
-}
-
-func (s *Service) ListMessages(ctx context.Context, organizationID, userID, otherUserID string) ([]ChatMessage, error) {
-	return s.ListMessagesWithLimit(ctx, organizationID, userID, otherUserID, defaultChatMessagesLimit)
-}
-
-func (s *Service) ListMessagesWithLimit(ctx context.Context, organizationID, userID, otherUserID string, limit int) ([]ChatMessage, error) {
-	if err := s.ensureCanChat(ctx, organizationID, userID, otherUserID); err != nil {
-		return nil, err
-	}
-
-	normalizedLimit := normalizeChatMessagesLimit(limit)
-	messages, err := s.repo.ListMessages(ctx, userID, otherUserID, normalizedLimit)
-	if err != nil {
-		return nil, err
-	}
-	payload := make([]ChatMessage, 0, len(messages))
-	for _, message := range messages {
-		payload = append(payload, ChatMessage{
-			ID:              message.ID,
-			SenderUserID:    message.SenderUserID,
-			RecipientUserID: message.RecipientUserID,
-			Content:         message.Content,
-			CreatedAt:       message.CreatedAt,
-		})
-	}
-	return payload, nil
-}
-
-func (s *Service) SendMessage(ctx context.Context, organizationID, userID, otherUserID, content string) (ChatMessage, error) {
-	if err := s.ensureCanChat(ctx, organizationID, userID, otherUserID); err != nil {
-		return ChatMessage{}, err
-	}
-
-	normalizedContent := strings.TrimSpace(content)
-	if normalizedContent == "" {
-		return ChatMessage{}, ErrMessageContentNeeded
-	}
-
-	message, err := s.repo.CreateMessage(ctx, userID, otherUserID, normalizedContent)
-	if err != nil {
-		return ChatMessage{}, err
-	}
-
-	return ChatMessage{
-		ID:              message.ID,
-		SenderUserID:    message.SenderUserID,
-		RecipientUserID: message.RecipientUserID,
-		Content:         message.Content,
-		CreatedAt:       message.CreatedAt,
-	}, nil
-}
-
-func (s *Service) ensureCanChat(ctx context.Context, organizationID, userID, otherUserID string) error {
-	exists, err := s.repo.UserExists(ctx, organizationID, otherUserID)
-	if err != nil {
-		return ErrValidateChatTarget
-	}
-	if !exists {
-		return ErrUserNotFound
-	}
-
+	s.notifier.ConversationRead(ctx, userID, conversationID)
+	event := realtime.Event{Type: realtime.EventConversationRead, Data: ReadEvent{ConversationID: conversationID, ReaderID: userID, ReadAt: at}}
+	s.publisher.Publish(m.OtherUserID, event)
+	s.publisher.Publish(userID, event)
 	return nil
 }
 
-func normalizeChatMessagesLimit(limit int) int {
-	if limit <= 0 {
-		return defaultChatMessagesLimit
+// Hide removes the conversation from the user's list only ("delete for
+// me"). It comes back if the other member writes again.
+func (s *Service) Hide(ctx context.Context, userID, conversationID string) error {
+	if err := s.repo.Hide(ctx, userID, conversationID); err != nil {
+		if errors.Is(err, ErrRepositoryNotFound) {
+			return ErrConversationNotFound
+		}
+		return err
 	}
-	if limit > maxChatMessagesLimit {
-		return maxChatMessagesLimit
-	}
-	return limit
+	s.notifier.ConversationRead(ctx, userID, conversationID)
+	return nil
 }
 
-func normalizeChatsLimit(limit int) int {
-	if limit <= 0 {
-		return defaultChatsLimit
+func (s *Service) member(ctx context.Context, userID, conversationID string) (membership, error) {
+	m, err := s.repo.Membership(ctx, userID, conversationID)
+	if err != nil {
+		if errors.Is(err, ErrRepositoryNotFound) {
+			return membership{}, ErrConversationNotFound
+		}
+		return membership{}, err
 	}
-	if limit > maxChatsLimit {
-		return maxChatsLimit
-	}
-	return limit
+	return m, nil
 }
 
-func normalizeChatsOffset(offset int) int {
-	if offset < 0 {
-		return 0
+func (s *Service) decorate(ctx context.Context, rows []conversationRow) ([]Conversation, error) {
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.Other.UserID
 	}
-	return offset
+	urls, err := s.photos.PrimaryPhotoURLs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	out := make([]Conversation, len(rows))
+	for i, r := range rows {
+		c := r.Conversation
+		c.Other.Age = profiles.AgeOn(r.OtherBirthdate, now)
+		if url, ok := urls[c.Other.UserID]; ok {
+			u := url
+			c.Other.PhotoURL = &u
+		}
+		out[i] = c
+	}
+	return out, nil
+}
+
+// NormalizeMessage trims a message, removes control characters (keeping
+// line breaks) and enforces the length limit.
+func NormalizeMessage(body string) (string, error) {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(body) {
+		if r == '\n' || !unicode.IsControl(r) {
+			b.WriteRune(r)
+		}
+	}
+	text := strings.TrimSpace(b.String())
+	if text == "" {
+		return "", ErrEmptyMessage
+	}
+	if utf8.RuneCountInString(text) > MaxMessageRunes {
+		return "", ErrMessageTooLong
+	}
+	return text, nil
 }

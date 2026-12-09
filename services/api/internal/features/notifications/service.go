@@ -3,117 +3,117 @@ package notifications
 import (
 	"context"
 	"errors"
-	"strings"
-	"unicode/utf8"
+	"log"
+
+	apperr "example.com/api/internal/platform/errors"
+	"example.com/api/internal/platform/httpx"
+	"example.com/api/internal/platform/realtime"
 )
 
-var (
-	ErrTypeRequired  = errors.New("notification type required")
-	ErrTitleRequired = errors.New("notification title required")
-	ErrBodyRequired  = errors.New("notification body required")
-	ErrTypeTooLong   = errors.New("notification type too long")
-	ErrTitleTooLong  = errors.New("notification title too long")
-	ErrBodyTooLong   = errors.New("notification body too long")
-)
+var ErrNotificationNotFound = apperr.NotFound("notification_not_found", "notification introuvable")
+
+// PhotoResolver returns primary photo URLs for actors.
+type PhotoResolver interface {
+	PrimaryPhotoURLs(ctx context.Context, userIDs []string) (map[string]string, error)
+}
 
 type Service struct {
-	repo Repository
+	repo      Repository
+	photos    PhotoResolver
+	publisher realtime.Publisher
 }
 
-const (
-	defaultNotificationsLimit = 20
-	maxNotificationsLimit     = 100
-	maxNotificationTypeRunes  = 64
-	maxNotificationTitleRunes = 160
-	maxNotificationBodyRunes  = 1000
-)
-
-func NewService(repo Repository) *Service {
-	return &Service{repo: repo}
+func NewService(repo Repository, photos PhotoResolver, publisher realtime.Publisher) *Service {
+	return &Service{repo: repo, photos: photos, publisher: publisher}
 }
 
-func (s *Service) ListByUser(ctx context.Context, userID string, limit, offset int) ([]Notification, error) {
-	normalizedLimit := normalizeNotificationsLimit(limit)
-	normalizedOffset := normalizeNotificationsOffset(offset)
-	notifications, err := s.repo.ListNotifications(ctx, userID, normalizedLimit, normalizedOffset)
+// NotifyMatch records and pushes a "new match" notification. Failures are
+// logged: the match itself already succeeded.
+func (s *Service) NotifyMatch(ctx context.Context, userID, actorID, actorName, conversationID string) {
+	n, err := s.repo.CreateMatch(ctx, userID, actorID, conversationID, "Nouveau match avec "+actorName+" !")
+	s.deliver(ctx, userID, actorName, n, err)
+}
+
+// NotifyMessage refreshes the single unread "new message" notification of a
+// conversation and pushes it.
+func (s *Service) NotifyMessage(ctx context.Context, userID, actorID, actorName, conversationID string) {
+	n, err := s.repo.UpsertMessage(ctx, userID, actorID, conversationID, actorName+" vous a envoyé un message")
+	s.deliver(ctx, userID, actorName, n, err)
+}
+
+// ConversationRead clears message notifications once the thread is read.
+func (s *Service) ConversationRead(ctx context.Context, userID, conversationID string) {
+	if err := s.repo.MarkConversationRead(ctx, userID, conversationID); err != nil {
+		log.Printf(`{"event":"notification_conversation_read_error","error":%q}`, err.Error())
+	}
+}
+
+func (s *Service) deliver(ctx context.Context, userID, actorName string, n Notification, err error) {
 	if err != nil {
-		return nil, err
+		log.Printf(`{"event":"notification_create_error","error":%q}`, err.Error())
+		return
 	}
-
-	payload := make([]Notification, 0, len(notifications))
-	for _, notification := range notifications {
-		payload = append(payload, mapStoredNotification(notification))
+	if n.Actor != nil {
+		n.Actor.FirstName = actorName
+		s.attachPhotos(ctx, []Notification{n})
 	}
-	return payload, nil
+	s.publisher.Publish(userID, realtime.Event{Type: realtime.EventNotificationAdded, Data: n})
 }
 
-func (s *Service) Create(ctx context.Context, userID, kind, title, body string) (Notification, error) {
-	normalizedType := strings.TrimSpace(kind)
-	if normalizedType == "" {
-		return Notification{}, ErrTypeRequired
-	}
-	if utf8.RuneCountInString(normalizedType) > maxNotificationTypeRunes {
-		return Notification{}, ErrTypeTooLong
-	}
-	normalizedTitle := strings.TrimSpace(title)
-	if normalizedTitle == "" {
-		return Notification{}, ErrTitleRequired
-	}
-	if utf8.RuneCountInString(normalizedTitle) > maxNotificationTitleRunes {
-		return Notification{}, ErrTitleTooLong
-	}
-	normalizedBody := strings.TrimSpace(body)
-	if normalizedBody == "" {
-		return Notification{}, ErrBodyRequired
-	}
-	if utf8.RuneCountInString(normalizedBody) > maxNotificationBodyRunes {
-		return Notification{}, ErrBodyTooLong
-	}
-
-	notification, err := s.repo.CreateNotification(ctx, userID, normalizedType, normalizedTitle, normalizedBody)
+func (s *Service) List(ctx context.Context, userID string, before *httpx.Cursor, limit int) (ListResponse, error) {
+	items, err := s.repo.List(ctx, userID, before, limit)
 	if err != nil {
-		return Notification{}, err
+		return ListResponse{}, err
 	}
-	return mapStoredNotification(notification), nil
+	unread, err := s.repo.UnreadCount(ctx, userID)
+	if err != nil {
+		return ListResponse{}, err
+	}
+	s.attachPhotos(ctx, items)
+	resp := ListResponse{Notifications: items, UnreadCount: unread}
+	if len(items) == limit {
+		last := items[len(items)-1]
+		cursor := httpx.EncodeCursor(last.CreatedAt, last.ID)
+		resp.NextCursor = &cursor
+	}
+	return resp, nil
 }
 
-func (s *Service) MarkRead(ctx context.Context, userID, notificationID string) (Notification, error) {
-	notification, err := s.repo.MarkRead(ctx, userID, notificationID)
-	if err != nil {
-		if errors.Is(err, ErrNotificationNotFound) {
-			return Notification{}, ErrNotificationNotFound
+func (s *Service) MarkRead(ctx context.Context, userID, id string) error {
+	if err := s.repo.MarkRead(ctx, userID, id); err != nil {
+		if errors.Is(err, ErrRepositoryNotFound) {
+			return ErrNotificationNotFound
 		}
-		return Notification{}, err
+		return err
 	}
-	return mapStoredNotification(notification), nil
+	return nil
 }
 
-func mapStoredNotification(notification StoredNotification) Notification {
-	return Notification{
-		ID:        notification.ID,
-		UserID:    notification.UserID,
-		Type:      notification.Type,
-		Title:     notification.Title,
-		Body:      notification.Body,
-		IsRead:    notification.IsRead,
-		CreatedAt: notification.CreatedAt,
-		ReadAt:    notification.ReadAt,
-	}
+func (s *Service) MarkAllRead(ctx context.Context, userID string) error {
+	return s.repo.MarkAllRead(ctx, userID)
 }
 
-func normalizeNotificationsLimit(limit int) int {
-	if limit <= 0 {
-		return defaultNotificationsLimit
+func (s *Service) attachPhotos(ctx context.Context, items []Notification) {
+	ids := make([]string, 0, len(items))
+	for _, n := range items {
+		if n.Actor != nil {
+			ids = append(ids, n.Actor.UserID)
+		}
 	}
-	if limit > maxNotificationsLimit {
-		return maxNotificationsLimit
+	if len(ids) == 0 {
+		return
 	}
-	return limit
-}
-
-func normalizeNotificationsOffset(offset int) int {
-	if offset < 0 {
-		return 0
+	urls, err := s.photos.PrimaryPhotoURLs(ctx, ids)
+	if err != nil {
+		log.Printf(`{"event":"notification_photos_error","error":%q}`, err.Error())
+		return
 	}
-	return offset
+	for i := range items {
+		if items[i].Actor != nil {
+			if url, ok := urls[items[i].Actor.UserID]; ok {
+				u := url
+				items[i].Actor.PhotoURL = &u
+			}
+		}
+	}
 }
