@@ -1,30 +1,30 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is `Lueur`, a free dating application built on the former `go-react-saas` boilerplate.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+Lueur lets adults create a profile, discover compatible people nearby, like or pass, match when interest is mutual,
+chat in real time, and stay safe (block, report, privacy controls, account deletion).
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+Non-negotiable product rules:
+- 100% free: no subscription, paywall, paid boost, artificial like limit or mandatory ads
+- adults only (age verified server-side from the birthdate)
+- never expose exact location, coordinates, birthdate or email to other members
+- every business rule is enforced server-side
 
-Core reusable modules:
+Core modules:
 - auth
-- users
-- posts
-- comments
+- profiles (profile, preferences, interests, location)
+- photos
+- matching (discovery, likes, matches)
 - chat
+- safety (blocks, reports)
 - notifications
-- files
+- realtime
 
 ---
 
@@ -65,12 +65,13 @@ Target structure:
   - `errors/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
+  - `realtime/`
 
 Each feature should contain:
 - `handler.go`
@@ -85,7 +86,7 @@ Rules:
 - Thin handlers
 - Business logic outside handlers
 - No SQL in handlers
-- Shared concerns belong in `platform`
+- Shared concerns belong in `platform` (config, db, middleware, authtoken, httpx, errors, storage, realtime, geo, mailer, logger)
 - Domain concerns belong in `features`
 - Never break existing modules while extending the platform
 - Respect the Go backend structure: `handler -> service -> repository`
@@ -109,7 +110,8 @@ User input:
 - Strict validation
 - Trim and normalize email
 - Validate pagination, filters, and sort inputs
-- Validate file metadata and upload constraints
+- Validate file content (not extensions), dimensions and size; re-encode images to strip metadata
+- Snap stored coordinates to a ~1 km grid; expose only approximate distances
 
 Secrets:
 - Never hardcode secrets
@@ -117,6 +119,7 @@ Secrets:
   - `DATABASE_URL`
   - `JWT_SECRET`
   - `PORT` (default `8080`)
+  - `APP_ENV`, `UPLOAD_DIR`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`, `SMTP_*` (see `.env.example`)
 
 ---
 
@@ -130,33 +133,36 @@ Secrets:
 
 Required indexes:
 - `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `profiles (gender, birthdate)`
+- `photos (user_id, position)`
+- `swipes (swiper_id, target_id)` and likes by `target_id`
+- `matches (user_a_id, user_b_id)`
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `blocks (blocker_id, blocked_id)`
 
 ---
 
 # TESTS
 
-Before any backend delivery:
+Before any delivery run `./scripts/qa.sh` (with `DATABASE_URL_TEST` set), which covers:
 
-- `gofmt ./...`
-- `go test ./...`
-- `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- `gofmt`, `go vet`, `go test ./...`, `go build ./cmd/api ./cmd/seed`
+- `apps/mobile`: `npm ci`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/integration_test.go`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth (`/auth/*`, `/me`), password reset, account deletion
+- Profiles and photos (`/profile*`, `/photos*`, `/media/photos/*`)
+- Discovery and matching (`/discovery*`, `/matches/*`), including the concurrent mutual-like race
+- Chat (`/conversations*`) and its permissions
+- Safety (`/blocks*`, `/reports`) and notifications (`/notifications*`)
+- Realtime (`/realtime`)
+
+End-to-end: `npm run e2e:smoke` (API) and `npm run e2e:web` (browser) in `apps/mobile`.
 
 ---
 
@@ -171,16 +177,16 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
   - register
   - login
-  - users load
-  - posts load
-  - chat send/read
+  - onboarding (profile + photo)
+  - discovery, like, match
+  - chat send/read (realtime)
   - notifications read flow
 
 ---
@@ -207,7 +213,7 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Introducing paid features, paywalls or like limits
 
 ---
 

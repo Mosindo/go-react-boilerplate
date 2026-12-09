@@ -1,4 +1,4 @@
-# go-react-saas Changelog
+# Lueur Changelog
 
 All notable changes to this project will be documented in this file.
 
@@ -7,8 +7,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-09
+
 ### Added
-- Placeholder for upcoming unreleased changes.
+- Lueur, a free dating application: onboarding, profiles, photos, preferences, interests, approximate location,
+  discovery with swipe cards, likes/passes, mutual matches, real-time chat with read receipts, notifications,
+  blocking, reporting, password reset and account deletion.
+- WebSocket realtime channel, rate limiting, signed media URLs, image re-encoding, versioned migrations.
+- Demo seed (`cmd/seed`), API smoke test, browser E2E (Playwright), CI for API, mobile, E2E and Docker.
+
+### Removed
+- Stripe billing, multi-tenant organizations, posts, comments, votes, generic files and the `/users` directory.
 
 ## [0.1.0] - 2026-03-17
 
