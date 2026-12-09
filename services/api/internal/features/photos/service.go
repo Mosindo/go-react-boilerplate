@@ -10,6 +10,7 @@ import (
 
 	"example.com/api/internal/features/profiles"
 	apperr "example.com/api/internal/platform/errors"
+	"example.com/api/internal/platform/httpx"
 	"example.com/api/internal/platform/storage"
 )
 
@@ -124,6 +125,9 @@ func (s *Service) Reorder(ctx context.Context, userID string, photoIDs []string)
 	normalized := make([]string, 0, len(photoIDs))
 	for _, id := range photoIDs {
 		id = strings.ToLower(strings.TrimSpace(id))
+		if !httpx.IsUUID(id) {
+			return nil, ErrInvalidOrder
+		}
 		if _, dup := seen[id]; dup {
 			return nil, ErrDuplicateIDs
 		}

@@ -94,7 +94,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		Hub:       realtime.NewHub(),
 		Limits: RateLimits{
 			Credentials: relaxed("c"), Recovery: relaxed("r"), Uploads: relaxed("u"),
-			Swipes: relaxed("s"), Messages: relaxed("m"), Reports: relaxed("rp"), Realtime: relaxed("rt"),
+			Swipes: relaxed("s"), Messages: relaxed("m"), Reports: relaxed("rp"), Realtime: relaxed("rt"), Location: relaxed("l"),
 		},
 	})
 	if err != nil {
@@ -291,6 +291,8 @@ func TestAuthFlow(t *testing.T) {
 	env.mustJSON("POST", "/auth/refresh", "", map[string]string{"refreshToken": u.RefreshToken}, http.StatusUnauthorized, nil)
 	env.mustJSON("POST", "/auth/logout", "", map[string]string{"refreshToken": refreshed.RefreshToken}, http.StatusNoContent, nil)
 	env.mustJSON("POST", "/auth/refresh", "", map[string]string{"refreshToken": refreshed.RefreshToken}, http.StatusUnauthorized, nil)
+	// Access tokens of a revoked session stop working immediately.
+	env.mustJSON("GET", "/me", u.AccessToken, nil, http.StatusUnauthorized, nil)
 
 	// Password reset: unknown emails get the same answer.
 	env.mustJSON("POST", "/auth/password/forgot", "", map[string]string{"email": "ghost@integration.test"}, http.StatusAccepted, nil)
@@ -594,6 +596,11 @@ func TestDiscoveryMatchChatAndSafety(t *testing.T) {
 	_ = env.pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM reports WHERE reporter_id = $1 AND reported_id = $2`, alice.ID, bob.ID).Scan(&reports)
 	if reports != 1 {
 		t.Fatalf("expected one stored report, got %d", reports)
+	}
+	var evidence int
+	_ = env.pool.QueryRow(context.Background(), `SELECT jsonb_array_length(evidence) FROM reports WHERE reporter_id = $1 AND reported_id = $2`, alice.ID, bob.ID).Scan(&evidence)
+	if evidence < 3 {
+		t.Fatalf("report should keep the conversation as evidence, got %d messages", evidence)
 	}
 	env.mustJSON("DELETE", "/blocks/"+bob.ID, alice.AccessToken, nil, http.StatusNoContent, nil)
 

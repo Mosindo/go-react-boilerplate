@@ -16,7 +16,7 @@ const (
 	MaxUploadBytes = 10 << 20
 	minDimension   = 200
 	maxDimension   = 8000
-	maxPixels      = 40_000_000
+	maxPixels      = 12_000_000
 	targetMaxSide  = 1600
 	jpegQuality    = 85
 )
@@ -27,6 +27,10 @@ var (
 	ErrImageDimensions = apperr.BadRequest("invalid_dimensions", "dimensions d'image invalides (200 px minimum)")
 	ErrCorruptImage    = apperr.BadRequest("corrupt_image", "image illisible")
 )
+
+// decodeSlots bounds concurrent full-image decodes so parallel uploads cannot
+// exhaust memory (worst case ~12 Mpx x 8 bytes per decode).
+var decodeSlots = make(chan struct{}, 2)
 
 type ProcessedImage struct {
 	Data   []byte
@@ -60,6 +64,8 @@ func ProcessUpload(raw []byte) (ProcessedImage, error) {
 		return ProcessedImage{}, ErrImageDimensions
 	}
 
+	decodeSlots <- struct{}{}
+	defer func() { <-decodeSlots }()
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return ProcessedImage{}, ErrCorruptImage

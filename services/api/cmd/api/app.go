@@ -31,6 +31,7 @@ type RateLimits struct {
 	Messages    *middleware.RateLimiter
 	Reports     *middleware.RateLimiter
 	Realtime    *middleware.RateLimiter
+	Location    *middleware.RateLimiter
 }
 
 func DefaultRateLimits() RateLimits {
@@ -44,6 +45,9 @@ func DefaultRateLimits() RateLimits {
 		Messages: middleware.NewRateLimiter("messages", 60, time.Minute),
 		Reports:  middleware.NewRateLimiter("reports", 20, time.Hour),
 		Realtime: middleware.NewRateLimiter("realtime", 30, time.Minute),
+		// Few location updates per hour: moving one's own position many times
+		// would otherwise allow triangulating other members from distances.
+		Location: middleware.NewRateLimiter("location", 10, time.Hour),
 	}
 }
 
@@ -64,7 +68,9 @@ const maxJSONBodyBytes = 1 << 20
 // enforce their own (larger) limit.
 func limitJSONBodies() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.Body != nil && !strings.HasPrefix(c.Request.URL.Path, "/photos") {
+		isUpload := strings.HasPrefix(c.Request.URL.Path, "/photos") &&
+			strings.HasPrefix(c.ContentType(), "multipart/form-data")
+		if c.Request.Body != nil && !isUpload {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
 		}
 		c.Next()
@@ -87,11 +93,12 @@ func setupRouter(d Deps) (*gin.Engine, error) {
 	r.Use(limitJSONBodies())
 
 	signer := storage.NewURLSigner(d.JWTSecret)
-	requireUser := middleware.RequireUser(d.JWTSecret)
+
+	authService := authfeature.NewService(authfeature.NewPGRepository(d.Pool), d.JWTSecret, d.Mailer, d.Store)
+	requireUser := middleware.RequireUser(d.JWTSecret, authService.SessionActive)
 
 	profilesService := profilesfeature.NewService(profilesfeature.NewPGRepository(d.Pool), signer)
 	notificationsService := notificationsfeature.NewService(notificationsfeature.NewPGRepository(d.Pool), profilesService, d.Hub)
-	authService := authfeature.NewService(authfeature.NewPGRepository(d.Pool), d.JWTSecret, d.Mailer, d.Store)
 	photosService := photosfeature.NewService(photosfeature.NewPGRepository(d.Pool), d.Store, signer)
 	matchingService := matchingfeature.NewService(
 		matchingfeature.NewPGRepository(d.Pool), profilesService, matchingfeature.SignalRanker{}, notificationsService, d.Hub,
@@ -105,13 +112,13 @@ func setupRouter(d Deps) (*gin.Engine, error) {
 		Credentials: d.Limits.Credentials.ByIP(),
 		Recovery:    d.Limits.Recovery.ByIP(),
 	})
-	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser)
+	profilesfeature.RegisterRoutes(r, profilesfeature.NewHandler(profilesService), requireUser, d.Limits.Location.ByUser())
 	photosfeature.RegisterRoutes(r, photosfeature.NewHandler(photosService), requireUser, d.Limits.Uploads.ByUser())
 	matchingfeature.RegisterRoutes(r, matchingfeature.NewHandler(matchingService), requireUser, d.Limits.Swipes.ByUser())
 	chatfeature.RegisterRoutes(r, chatfeature.NewHandler(chatService), requireUser, d.Limits.Messages.ByUser())
 	safetyfeature.RegisterRoutes(r, safetyfeature.NewHandler(safetyService), requireUser, d.Limits.Reports.ByUser())
 	notificationsfeature.RegisterRoutes(r, notificationsfeature.NewHandler(notificationsService), requireUser)
-	realtimefeature.RegisterRoutes(r, realtimefeature.NewHandler(d.Hub, d.JWTSecret), d.Limits.Realtime.ByIP())
+	realtimefeature.RegisterRoutes(r, realtimefeature.NewHandler(d.Hub, d.JWTSecret, authService.SessionActive), d.Limits.Realtime.ByIP())
 
 	r.NoRoute(func(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "ressource introuvable", "code": "not_found"})

@@ -8,6 +8,7 @@ import (
 
 	"example.com/api/internal/platform/authtoken"
 	"example.com/api/internal/platform/logger"
+	"example.com/api/internal/platform/middleware"
 	platformrealtime "example.com/api/internal/platform/realtime"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -25,12 +26,13 @@ const (
 )
 
 type Handler struct {
-	hub       *platformrealtime.Hub
-	jwtSecret []byte
+	hub           *platformrealtime.Hub
+	jwtSecret     []byte
+	sessionActive middleware.SessionValidator
 }
 
-func NewHandler(hub *platformrealtime.Hub, jwtSecret []byte) *Handler {
-	return &Handler{hub: hub, jwtSecret: jwtSecret}
+func NewHandler(hub *platformrealtime.Hub, jwtSecret []byte, sessionActive middleware.SessionValidator) *Handler {
+	return &Handler{hub: hub, jwtSecret: jwtSecret, sessionActive: sessionActive}
 }
 
 // Connect upgrades to a WebSocket, authenticates with the first frame and
@@ -110,7 +112,15 @@ func (h *Handler) authenticate(ctx context.Context, conn *websocket.Conn) (autht
 	if msg.Type != "auth" {
 		return authtoken.Claims{}, errors.New("expected auth message")
 	}
-	return authtoken.Verify(h.jwtSecret, msg.Token)
+	claims, err := authtoken.Verify(h.jwtSecret, msg.Token)
+	if err != nil {
+		return authtoken.Claims{}, err
+	}
+	active, err := h.sessionActive(ctx, claims.UserID, claims.SessionID)
+	if err != nil || !active {
+		return authtoken.Claims{}, errors.New("session revoked")
+	}
+	return claims, nil
 }
 
 func writeJSON(ctx context.Context, conn *websocket.Conn, v any) error {

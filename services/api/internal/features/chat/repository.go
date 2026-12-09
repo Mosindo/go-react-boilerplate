@@ -103,6 +103,11 @@ func (r *PGRepository) Membership(ctx context.Context, userID, conversationID st
 		FROM conversation_participants me
 		JOIN conversation_participants other ON other.conversation_id = me.conversation_id AND other.user_id <> me.user_id
 		WHERE me.conversation_id = $2 AND me.user_id = $1
+		  AND NOT EXISTS (
+		    SELECT 1 FROM blocks b
+		    WHERE (b.blocker_id = me.user_id AND b.blocked_id = other.user_id)
+		       OR (b.blocker_id = other.user_id AND b.blocked_id = me.user_id)
+		  )
 	`, userID, conversationID).Scan(&m.OtherUserID, &m.ClearedAt, &m.OtherReadAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return membership{}, ErrRepositoryNotFound

@@ -37,6 +37,7 @@ type Repository interface {
 	CreatePasswordReset(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
 	ConsumePasswordReset(ctx context.Context, tokenHash, newPasswordHash string) (string, error)
 	DeleteUser(ctx context.Context, userID string) ([]string, error)
+	SessionActive(ctx context.Context, userID, sessionID string) (bool, error)
 }
 
 type PGRepository struct {
@@ -207,6 +208,18 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string,
 		return nil, ErrRepositoryNotFound
 	}
 	return keys, tx.Commit(ctx)
+}
+
+// SessionActive is a primary-key lookup run on every authenticated request.
+func (r *PGRepository) SessionActive(ctx context.Context, userID, sessionID string) (bool, error) {
+	var active bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM sessions
+			WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > NOW()
+		)
+	`, sessionID, userID).Scan(&active)
+	return active, err
 }
 
 func isUniqueViolation(err error) bool {

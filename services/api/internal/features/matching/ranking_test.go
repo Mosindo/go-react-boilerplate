@@ -27,7 +27,8 @@ func TestSignalRankerOrdersBySignals(t *testing.T) {
 		cand("active-near", 0, time.Hour, &near, false, now),
 	}
 	ranked := SignalRanker{}.Rank(list, now)
-	want := []string{"shared-near", "liked-me", "active-near", "inactive-far"}
+	// A prior like is only a light boost: closeness and activity still win.
+	want := []string{"shared-near", "active-near", "liked-me", "inactive-far"}
 	for i, id := range want {
 		if ranked[i].Card.UserID != id {
 			t.Fatalf("position %d: got %s, want %s (full: %v)", i, ranked[i].Card.UserID, id, ids(ranked))
@@ -35,6 +36,15 @@ func TestSignalRankerOrdersBySignals(t *testing.T) {
 	}
 	if list[0].Card.UserID != "inactive-far" {
 		t.Fatal("Rank must not mutate its input")
+	}
+}
+
+func TestSignalRankerLikeIsATieBreaker(t *testing.T) {
+	now := time.Now()
+	d := 10.0
+	ranked := SignalRanker{}.Rank([]Candidate{cand("a", 1, 0, &d, false, now), cand("b", 1, 0, &d, true, now)}, now)
+	if ranked[0].Card.UserID != "b" {
+		t.Fatal("with equal signals, mutual interest should come first")
 	}
 }
 

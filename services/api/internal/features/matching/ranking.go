@@ -38,8 +38,10 @@ func (SignalRanker) Score(c Candidate, now time.Time) float64 {
 		score += 0.3
 	}
 
+	// Small weight: enough to surface mutual interest sooner, too small to
+	// be reliably inferred from the order of cards.
 	if c.LikedMe {
-		score += 1.0
+		score += 0.35
 	}
 	return score
 }

@@ -237,6 +237,11 @@ func (s *Service) DeleteAccount(ctx context.Context, userID, password string) er
 	return nil
 }
 
+// SessionActive is used by the auth middleware and the realtime handshake.
+func (s *Service) SessionActive(ctx context.Context, userID, sessionID string) (bool, error) {
+	return s.repo.SessionActive(ctx, userID, sessionID)
+}
+
 func (s *Service) issueSession(ctx context.Context, userID, userAgent, ip string) (Tokens, error) {
 	refresh, err := randomToken(32)
 	if err != nil {

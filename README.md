@@ -269,7 +269,13 @@ Toutes les routes, sauf mention, exigent `Authorization: Bearer <accessToken>`. 
 - **Notifications** : générées uniquement par le serveur ; une seule notification « message » non lue par conversation.
   Les notifications push natives (APNs/FCM via Expo) ne sont pas activées : elles nécessitent des identifiants EAS
   propres au projet. Le point d'extension est `notifications.Service.deliver`.
-- **Signalement** : le signalement bloque immédiatement la personne signalée ; les signalements survivent à la
-  suppression des comptes (identifiants mis à `NULL`) pour la modération. L'outil de modération (lecture de la table
+- **Signalement** : le signalement bloque immédiatement la personne signalée. Comme le blocage ferme la conversation,
+  le signalement conserve un instantané des 200 derniers messages échangés (`reports.evidence`) pour la modération ;
+  les signalements survivent à la suppression des comptes (identifiants mis à `NULL`). L'outil de modération (lecture de la table
   `reports`) reste à construire selon votre organisation.
 - **Suppression de compte** : effacement transactionnel en cascade de toutes les données personnelles + fichiers photo.
+- **Révocation immédiate** : chaque requête authentifiée (et la poignée de main WebSocket) vérifie que la session n'est
+  pas révoquée : déconnexion, réinitialisation du mot de passe et suppression du compte coupent l'accès sur-le-champ.
+- **Anti-abus** : décodage d'images limité à 12 Mpx et à 2 décodages simultanés, changements de position limités à
+  10/heure (empêche la triangulation par distances), le fait d'avoir été liké n'influence que faiblement l'ordre des
+  cartes, blocage et like sérialisés par le même verrou (aucun match possible avec une personne bloquée).

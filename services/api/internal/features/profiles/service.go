@@ -48,9 +48,8 @@ type Service struct {
 	signer PhotoURLSigner
 	now    func() time.Time
 
-	interestsOnce sync.Once
-	interestSet   map[string]struct{}
-	interestsErr  error
+	interestsMu sync.Mutex
+	interestSet map[string]struct{}
 }
 
 func NewService(repo Repository, signer PhotoURLSigner) *Service {
@@ -255,25 +254,21 @@ func (s *Service) photoViews(list []StoredPhoto) []Photo {
 }
 
 func (s *Service) knownInterests(ctx context.Context) (map[string]struct{}, error) {
-	s.interestsOnce.Do(func() {
-		list, err := s.repo.ListInterests(ctx)
-		if err != nil {
-			s.interestsErr = err
-			return
-		}
-		s.interestSet = make(map[string]struct{}, len(list))
-		for _, i := range list {
-			s.interestSet[i.Slug] = struct{}{}
-		}
-	})
-	if s.interestsErr != nil {
-		// Allow a retry on the next call.
-		err := s.interestsErr
-		s.interestsOnce = sync.Once{}
-		s.interestsErr = nil
+	s.interestsMu.Lock()
+	defer s.interestsMu.Unlock()
+	if s.interestSet != nil {
+		return s.interestSet, nil
+	}
+	list, err := s.repo.ListInterests(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return s.interestSet, nil
+	set := make(map[string]struct{}, len(list))
+	for _, i := range list {
+		set[i.Slug] = struct{}{}
+	}
+	s.interestSet = set
+	return set, nil
 }
 
 // AgeOn returns the age in full years at the given date.
