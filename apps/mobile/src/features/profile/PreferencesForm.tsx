@@ -49,7 +49,6 @@ export function PreferencesForm({ initial, onSaved, showPrivacy = false, submitL
     try {
       const next = await profileApi.savePreferences(prefs);
       queryClient.setQueryData<MyProfile>(queryKeys.myProfile, (data) => (data ? { ...data, preferences: next } : data));
-      queryClient.removeQueries({ queryKey: queryKeys.discovery });
       setSaved(true);
       onSaved?.();
     } catch (err) {

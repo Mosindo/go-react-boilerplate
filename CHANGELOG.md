@@ -1,27 +1,21 @@
-# go-react-saas Changelog
+# Changelog
 
-All notable changes to this project will be documented in this file.
+## 2.0.0 — Lueur
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## [Unreleased]
+The generic `go-react-saas` boilerplate becomes **Lueur**, a complete and entirely free dating app.
 
 ### Added
-- Placeholder for upcoming unreleased changes.
-
-## [0.1.0] - 2026-03-17
-
-### Added
-- Introduced a standardized documentation set with `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `docs/ARCHITECTURE.md`.
-- Added a generic changelog for future platform releases.
-
-### Changed
-- Converted the repository from a single-product application into `go-react-saas`, a reusable fullstack boilerplate.
-- Repositioned the repository as `go-react-saas`, a reusable fullstack boilerplate for social, forum, SaaS, marketplace, and community products.
-- Updated project descriptions, examples, and documentation to use generic module language.
-- Aligned the documentation with the feature-first backend and generic frontend shell.
+- Dating domain: profiles, preferences, interests, photos, discovery, swipes, matches, match-scoped chat, blocks, reports, notifications.
+- Realtime WebSocket gateway and client with cache synchronisation.
+- Password recovery by emailed code, password change, account deletion with full data erasure.
+- Photo pipeline (sniffing, decompression-bomb guards, resize, metadata stripping) with signed media URLs.
+- Tracked migrations (`schema_migrations`), rate limiting, trusted proxies, request body limits, immediate session revocation.
+- Demo seed command, ESLint, Node unit tests, Go integration tests, API smoke test and Playwright UI end-to-end test; CI running all of them plus a Docker health check.
+- New mobile app: French UI, dark warm identity, onboarding, swipe deck, chat, settings.
 
 ### Removed
-- Removed legacy status and daily log documents tied to earlier single-product tracking.
-- Removed remaining product-specific naming from repository-level documentation.
+- Stripe billing, posts, comments, votes, organizations, the `/users` directory, metadata-only files module.
+- Tamagui, Maestro flows and PowerShell QA scripts; duplicate `infra/` compose file.
+
+### Migration note
+Databases created by the previous boilerplate are detected and rejected at startup: reset them (`docker compose down -v`).

@@ -29,6 +29,8 @@ export function ToggleRow({ description, label, onChange, testID, value }: Toggl
         thumbColor={value ? colors.text : colors.textMuted}
         trackColor={{ false: colors.surfaceSubtle, true: colors.primary }}
         value={value}
+        // react-native-web only: thumb color when the switch is on.
+        {...({ activeThumbColor: colors.text } as object)}
       />
     </View>
   );

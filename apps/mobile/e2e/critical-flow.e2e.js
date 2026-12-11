@@ -103,7 +103,7 @@ async function main() {
     await page.getByTestId("match-send-message").click();
     await page.getByTestId("chat-input").fill("Salut Malo !");
     await page.getByTestId("chat-send").click();
-    await page.getByText("Salut Malo !").waitFor();
+    await page.getByText("Salut Malo !", { exact: true }).and(page.locator(":not(textarea)")).waitFor();
 
     const conversations = await expectStatus(200, "GET", "/conversations", { token: partner.token });
     const matchId = conversations.conversations[0].matchId;

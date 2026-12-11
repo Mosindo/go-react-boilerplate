@@ -72,12 +72,13 @@ export default function ChatScreen({ navigation, route }: AppScreenProps<"Chat">
       return;
     }
     setSending(true);
+    setDraft("");
     try {
       const message = await chatApi.send(matchId, body);
       appendMessage(message);
-      setDraft("");
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
     } catch (err) {
+      setDraft((current) => current || body);
       showToast({ title: "Message non envoyé", body: errorMessage(err), tone: "danger" });
     } finally {
       setSending(false);

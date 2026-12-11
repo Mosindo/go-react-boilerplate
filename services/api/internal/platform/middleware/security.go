@@ -72,11 +72,16 @@ func requestIsHTTPS(c *gin.Context) bool {
 	return strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
 }
 
-// BodyLimit caps request bodies; upload routes apply their own larger limit.
-func BodyLimit(maxBytes int64) gin.HandlerFunc {
+// BodyLimit caps every request body: maxBytes for regular requests, maxMultipartBytes for
+// multipart uploads (upload handlers additionally enforce their own, stricter limit).
+func BodyLimit(maxBytes, maxMultipartBytes int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.Body != nil && !strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") {
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		if c.Request.Body != nil {
+			limit := maxBytes
+			if strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") {
+				limit = maxMultipartBytes
+			}
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		}
 		c.Next()
 	}

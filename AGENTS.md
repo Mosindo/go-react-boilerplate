@@ -1,30 +1,29 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is `Lueur`, a free dating app built on the former `go-react-saas` fullstack boilerplate.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+Lueur is a dating app that must stay 100% free for its members:
+- no subscription, paywall, paid boost, artificial like limit, locked essential feature or mandatory ad.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
-
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
-- chat
+Core modules:
+- auth (accounts, sessions, recovery, deletion)
+- profiles (profile, preferences, interests, location)
+- photos
+- discovery (eligibility + ranking)
+- matching (swipes, matches)
+- chat (match-scoped, realtime)
+- safety (blocks, reports)
 - notifications
-- files
+
+Privacy rules that must never regress:
+- never expose emails, exact coordinates or birthdates to other members;
+- photos only through signed, expiring URLs;
+- blocks hide members from each other everywhere.
 
 ---
 
@@ -62,14 +61,15 @@ Target structure:
   - `db/`
   - `middleware/`
   - `logger/`
-  - `errors/`
+  - `authn/`, `httpx/`, `realtime/`, `storage/`, `media/`, `mailer/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
 
 Each feature should contain:
@@ -130,12 +130,12 @@ Secrets:
 
 Required indexes:
 - `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
-- `conversation_participants (conversation_id, user_id)`
-- `messages (conversation_id, created_at)`
+- `profiles (latitude, longitude)`
+- `swipes (swiper_id, target_id)` and likes received `(target_id, swiper_id)`
+- `matches (user_a_id, user_b_id)` and `matches (user_b_id)`
+- `messages (match_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (storage_key)`
 
 ---
 
@@ -150,12 +150,13 @@ Before any backend delivery:
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/integration_test.go`, `npm run e2e:smoke`, `npm run e2e:ui`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
+- Auth (`/auth/*`, `/me`)
+- Profiles and photos (`/me/profile`, `/me/photos`, `/media/*`)
+- Discovery and matching (`/discovery`, `/swipes`, `/matches/:id`)
+- Chat (`/conversations`, `/conversations/:matchId/messages`, `/ws`)
+- Safety (`/blocks`, `/reports`)
 - Notifications (`/notifications`)
 
 ---
@@ -171,15 +172,15 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml` / `.env` (`API_HOST_PORT`)
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
   - register
   - login
-  - users load
-  - posts load
+  - onboarding (profile, photo, location)
+  - discovery, like, match
   - chat send/read
   - notifications read flow
 

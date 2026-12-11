@@ -38,7 +38,6 @@ export function useShareLocation() {
       }
       await profileApi.saveLocation(latitude, longitude, city);
       await queryClient.invalidateQueries({ queryKey: queryKeys.myProfile });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.discovery });
       return true;
     } catch (err) {
       setError(errorMessage(err, "Impossible de récupérer votre position."));

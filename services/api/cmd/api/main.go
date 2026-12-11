@@ -111,7 +111,7 @@ func newRouter(cfg config.Config, pool *pgxpool.Pool, store storage.Storage, mai
 	r.Use(middleware.RequestStart())
 	r.Use(middleware.RequestMetrics())
 	r.Use(middleware.RequestLogger())
-	r.Use(middleware.BodyLimit(1 << 20))
+	r.Use(middleware.BodyLimit(1<<20, 12<<20))
 
 	secret := []byte(cfg.JWTSecret)
 	authenticator := authn.NewAuthenticator(secret, authn.NewPGSessionChecker(pool))

@@ -21,7 +21,6 @@ export const queryClient = new QueryClient({
 export const queryKeys = {
   myProfile: ["me", "profile"] as const,
   interests: ["interests"] as const,
-  discovery: ["discovery"] as const,
   conversations: ["conversations"] as const,
   messages: (matchId: string) => ["messages", matchId] as const,
   publicProfile: (userId: string) => ["profiles", userId] as const,

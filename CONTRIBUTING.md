@@ -35,7 +35,7 @@ Use short, descriptive branch names:
 - `feat/user-profiles`
 - `fix/chat-pagination`
 - `docs/architecture-update`
-- `chore/qa-lite-cleanup`
+- `chore/e2e-cleanup`
 
 For automated agent work, use the `codex/` prefix.
 
@@ -84,14 +84,11 @@ go build ./cmd/api
 
 ```bash
 cd apps/mobile
-npx tsc --noEmit
+npm run typecheck && npm run lint && npm test
 ```
 
-If the change touches integrated flows, also run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
-```
+If the change touches integrated flows, also run the end-to-end checks described in the README
+(`npm run e2e:smoke` and `npm run e2e:ui` against a running API and web build).
 
 ## Documentation Expectations
 
