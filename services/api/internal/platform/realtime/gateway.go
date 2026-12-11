@@ -109,7 +109,10 @@ func (g *Gateway) Handle(c *gin.Context) {
 	}
 
 	ready, _ := json.Marshal(Event{Type: "ready"})
-	cl.send <- ready
+	select {
+	case cl.send <- ready:
+	default:
+	}
 
 	go g.writePump(cl)
 	g.readPump(cl)
@@ -168,6 +171,13 @@ func (g *Gateway) writePump(c *client) {
 				return
 			}
 		case <-ticker.C:
+			// Sessions can be revoked or expire while the socket is open: re-check on every ping.
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			active, err := g.authenticator.SessionActive(ctx, c.userID, c.sessionID)
+			cancel()
+			if err == nil && !active {
+				return
+			}
 			_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return

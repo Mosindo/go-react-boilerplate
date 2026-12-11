@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,7 +49,7 @@ type Repository interface {
 
 	CreatePasswordReset(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
 	GetActivePasswordReset(ctx context.Context, userID string) (storedReset, error)
-	IncrementPasswordResetAttempts(ctx context.Context, resetID string) error
+	ConsumeResetAttempt(ctx context.Context, resetID string, maxAttempts int) (bool, error)
 	ConsumePasswordReset(ctx context.Context, resetID, userID, passwordHash string) error
 }
 
@@ -123,6 +124,10 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) ([]string,
 		return nil, err
 	}
 
+	// Other members' notifications that name this member (e.g. "new match with …").
+	if _, err := tx.Exec(ctx, `DELETE FROM notifications WHERE data->>'userId' = $1::text`, userID); err != nil {
+		return nil, err
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	if err != nil {
 		return nil, err
@@ -238,9 +243,17 @@ func (r *PGRepository) GetActivePasswordReset(ctx context.Context, userID string
 	return reset, err
 }
 
-func (r *PGRepository) IncrementPasswordResetAttempts(ctx context.Context, resetID string) error {
-	_, err := r.pool.Exec(ctx, `UPDATE password_resets SET attempts = attempts + 1 WHERE id = $1`, resetID)
-	return err
+// ConsumeResetAttempt atomically spends one attempt; it fails once the budget is exhausted,
+// so concurrent guesses cannot exceed maxAttempts.
+func (r *PGRepository) ConsumeResetAttempt(ctx context.Context, resetID string, maxAttempts int) (bool, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE password_resets SET attempts = attempts + 1
+		WHERE id = $1 AND attempts < $2 AND used_at IS NULL
+	`, resetID, maxAttempts)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // ConsumePasswordReset marks the code used, sets the new password and revokes every session.
@@ -276,8 +289,9 @@ func nullableString(value string) any {
 	if value == "" {
 		return nil
 	}
-	if len(value) > 512 {
-		return value[:512]
+	value = strings.ToValidUTF8(value, "")
+	if runes := []rune(value); len(runes) > 256 {
+		value = string(runes[:256])
 	}
 	return value
 }

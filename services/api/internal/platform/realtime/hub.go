@@ -96,6 +96,21 @@ func (h *Hub) DisconnectUser(userID string) {
 	}
 }
 
+// DisconnectOtherSessions closes every connection of a user except those of keepSessionID.
+func (h *Hub) DisconnectOtherSessions(userID, keepSessionID string) {
+	h.mu.RLock()
+	targets := make([]*client, 0)
+	for c := range h.clients[userID] {
+		if c.sessionID != keepSessionID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.close()
+	}
+}
+
 // DisconnectSession closes the connections opened with a given session (logout).
 func (h *Hub) DisconnectSession(userID, sessionID string) {
 	h.mu.RLock()

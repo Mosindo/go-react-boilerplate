@@ -12,6 +12,9 @@ export function passwordProblem(password: string): string | null {
   if (password.length < 8) {
     return "8 caractères minimum.";
   }
+  if (new TextEncoder().encode(password).length > 72) {
+    return "72 caractères maximum.";
+  }
   if (!/\p{L}/u.test(password) || !/\d/.test(password)) {
     return "Au moins une lettre et un chiffre.";
   }

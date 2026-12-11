@@ -12,6 +12,7 @@ import (
 var (
 	errRepoAlreadySwiped = errors.New("already swiped")
 	errRepoNotFound      = errors.New("not found")
+	errRepoBlocked       = errors.New("blocked")
 )
 
 // OrderedPair returns the canonical (smaller, larger) ordering used by the matches table.
@@ -64,8 +65,21 @@ func (r *PGRepository) RecordSwipe(ctx context.Context, swiperID, targetID, acti
 	defer tx.Rollback(ctx)
 
 	a, b := OrderedPair(swiperID, targetID)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pair:' || $1 || ':' || $2, 0))`, a, b); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pair:' || $1::uuid::text || ':' || $2::uuid::text, 0))`, a, b); err != nil {
 		return nil, err
+	}
+
+	var blocked bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM blocks
+			WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)
+		)
+	`, swiperID, targetID).Scan(&blocked); err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, errRepoBlocked
 	}
 
 	if _, err := tx.Exec(ctx, `

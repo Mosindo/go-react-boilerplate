@@ -35,6 +35,12 @@ func (r *PGRepository) UserExists(ctx context.Context, userID string) (bool, err
 
 // blockTx records the block and deletes any match (and its conversation) between the members.
 func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (string, error) {
+	// Same per-pair lock as matching.RecordSwipe: a concurrent like cannot recreate the match.
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended('pair:' || LEAST($1::uuid, $2::uuid)::text || ':' || GREATEST($1::uuid, $2::uuid)::text, 0))
+	`, blockerID, blockedID); err != nil {
+		return "", err
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
 	`, blockerID, blockedID); err != nil {

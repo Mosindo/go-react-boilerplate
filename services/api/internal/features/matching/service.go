@@ -67,6 +67,9 @@ func (s *Service) Swipe(ctx context.Context, userID string, req SwipeRequest) (S
 		if errors.Is(err, errRepoAlreadySwiped) {
 			return SwipeResponse{}, ErrAlreadySwiped
 		}
+		if errors.Is(err, errRepoBlocked) {
+			return SwipeResponse{}, ErrTargetNotFound
+		}
 		return SwipeResponse{}, err
 	}
 	resp := SwipeResponse{Action: action}

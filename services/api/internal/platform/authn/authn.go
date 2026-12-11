@@ -110,6 +110,14 @@ func (a *Authenticator) Verify(ctx context.Context, tokenString string) (Identit
 	return identity, nil
 }
 
+// SessionActive reports whether a previously authenticated session is still valid.
+func (a *Authenticator) SessionActive(ctx context.Context, userID, sessionID string) (bool, error) {
+	if a.sessions == nil {
+		return true, nil
+	}
+	return a.sessions.IsSessionActive(ctx, userID, sessionID)
+}
+
 // PGSessionChecker checks sessions with a single primary-key lookup.
 type PGSessionChecker struct {
 	pool *pgxpool.Pool

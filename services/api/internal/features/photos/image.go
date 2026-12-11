@@ -17,7 +17,7 @@ import (
 
 const (
 	MaxUploadBytes  = 10 << 20 // 10 MiB raw upload
-	maxSourcePixels = 40_000_000
+	maxSourcePixels = 24_000_000
 	maxSourceSide   = 10_000
 	minSourceSide   = 200
 	maxOutputSide   = 1600
@@ -29,8 +29,10 @@ var (
 	ErrUnsupportedType = httpx.NewError(http.StatusUnsupportedMediaType, "unsupported_type", "only JPEG, PNG and WebP images are accepted")
 	ErrInvalidImage    = httpx.BadRequest("invalid_image", "the file is not a valid image")
 	ErrImageTooSmall   = httpx.BadRequest("image_too_small", "images must be at least 200x200 pixels")
-	ErrImageTooLarge   = httpx.NewError(http.StatusRequestEntityTooLarge, "image_too_large", "images must be smaller than 10 MB and 40 megapixels")
+	ErrImageTooLarge   = httpx.NewError(http.StatusRequestEntityTooLarge, "image_too_large", "images must be smaller than 10 MB and 24 megapixels")
 )
+
+var decodeSlots = make(chan struct{}, 2)
 
 var allowedContentTypes = map[string]bool{
 	"image/jpeg": true,
@@ -74,6 +76,10 @@ func ProcessImage(data []byte) (ProcessedImage, error) {
 	if cfg.Width < minSourceSide || cfg.Height < minSourceSide {
 		return ProcessedImage{}, ErrImageTooSmall
 	}
+
+	// Decoding is memory hungry: bound how many images are decoded at once.
+	decodeSlots <- struct{}{}
+	defer func() { <-decodeSlots }()
 
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

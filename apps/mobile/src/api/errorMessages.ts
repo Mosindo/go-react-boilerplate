@@ -4,7 +4,7 @@ export const errorMessagesByCode: Record<string, string> = {
   invalid_credentials: "Email ou mot de passe incorrect.",
   invalid_refresh_token: "Votre session a expiré, reconnectez-vous.",
   invalid_email: "Saisissez une adresse email valide.",
-  weak_password: "Le mot de passe doit contenir 8 caractères minimum, dont une lettre et un chiffre.",
+  weak_password: "Le mot de passe doit contenir 8 à 72 caractères, dont une lettre et un chiffre.",
   invalid_reset_code: "Ce code est invalide ou a expiré.",
   wrong_password: "Mot de passe incorrect.",
   underage: "Lueur est réservée aux personnes majeures (18 ans et plus).",

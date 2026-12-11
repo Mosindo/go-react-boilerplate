@@ -28,7 +28,7 @@ const (
 	passwordResetTTL  = 30 * time.Minute
 	maxResetAttempts  = 5
 	minPasswordLength = 8
-	maxPasswordLength = 128
+	maxPasswordLength = 72 // bcrypt only accepts 72 bytes
 	resetCodeDigits   = 6
 	maxEmailLength    = 254
 )
@@ -38,7 +38,7 @@ var (
 	ErrInvalidCredentials  = httpx.Unauthorized("invalid_credentials", "invalid email or password")
 	ErrInvalidRefreshToken = httpx.Unauthorized("invalid_refresh_token", "session expired, please sign in again")
 	ErrInvalidEmail        = httpx.BadRequest("invalid_email", "please enter a valid email address")
-	ErrWeakPassword        = httpx.BadRequest("weak_password", "password must be 8-128 characters and contain a letter and a digit")
+	ErrWeakPassword        = httpx.BadRequest("weak_password", "password must be 8-72 bytes and contain a letter and a digit")
 	ErrInvalidResetCode    = httpx.BadRequest("invalid_reset_code", "this code is invalid or has expired")
 	ErrWrongPassword       = httpx.Forbidden("wrong_password", "current password is incorrect")
 	ErrUserNotFound        = httpx.Unauthorized("user_not_found", "account not found")
@@ -48,6 +48,7 @@ var (
 type SessionTerminator interface {
 	DisconnectUser(userID string)
 	DisconnectSession(userID, sessionID string)
+	DisconnectOtherSessions(userID, keepSessionID string)
 }
 
 type Service struct {
@@ -243,14 +244,15 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		}
 		return err
 	}
-	if reset.Attempts >= maxResetAttempts {
+	allowed, err := s.repo.ConsumeResetAttempt(ctx, reset.ID, maxResetAttempts)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return ErrInvalidResetCode
 	}
 	expected := s.hashResetCode(stored.ID, strings.TrimSpace(code))
 	if !hmac.Equal([]byte(expected), []byte(reset.CodeHash)) {
-		if err := s.repo.IncrementPasswordResetAttempts(ctx, reset.ID); err != nil {
-			return err
-		}
 		return ErrInvalidResetCode
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
@@ -289,7 +291,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID, sessionID, current
 	if err := s.repo.UpdatePasswordHash(ctx, userID, string(hash)); err != nil {
 		return err
 	}
-	return s.repo.RevokeUserSessions(ctx, userID, sessionID)
+	if err := s.repo.RevokeUserSessions(ctx, userID, sessionID); err != nil {
+		return err
+	}
+	s.terminator.DisconnectOtherSessions(userID, sessionID)
+	return nil
 }
 
 // DeleteAccount permanently erases the account, all associated rows and the photo files.
@@ -352,7 +358,7 @@ func NormalizeEmail(email string) (string, error) {
 	return normalized, nil
 }
 
-// ValidatePassword enforces the password policy: 8-128 characters, at least one letter and one digit.
+// ValidatePassword enforces the password policy: 8-72 bytes, at least one letter and one digit.
 func ValidatePassword(password string) error {
 	if len(password) < minPasswordLength || len(password) > maxPasswordLength {
 		return ErrWeakPassword

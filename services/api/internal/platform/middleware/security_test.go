@@ -14,7 +14,7 @@ func TestBodyLimitAppliesToEveryContentType(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(BodyLimit(16, 32))
-	r.POST("/", func(c *gin.Context) {
+	r.POST("/me/photos", func(c *gin.Context) {
 		if _, err := io.ReadAll(c.Request.Body); err != nil {
 			c.Status(http.StatusRequestEntityTooLarge)
 			return
@@ -33,7 +33,7 @@ func TestBodyLimitAppliesToEveryContentType(t *testing.T) {
 		{"multipart/form-data; boundary=x", 40, http.StatusRequestEntityTooLarge},
 	}
 	for _, tc := range cases {
-		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("a", tc.size)))
+		req := httptest.NewRequest(http.MethodPost, "/me/photos", strings.NewReader(strings.Repeat("a", tc.size)))
 		req.Header.Set("Content-Type", tc.contentType)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)

@@ -582,6 +582,26 @@ func TestSimultaneousLikesCreateOneMatch(t *testing.T) {
 	}
 }
 
+func TestBlockPreventsMatchAndChat(t *testing.T) {
+	e := setupEnv(t)
+	a := e.register("block_a")
+	b := e.register("block_b")
+	e.onboard(a, "Ines", "woman", []string{"man"}, nil)
+	e.onboard(b, "Hugo", "man", []string{"woman"}, nil)
+
+	e.expect(http.StatusOK, "POST", "/swipes", a.AccessToken, map[string]string{"targetUserId": b.ID, "action": "like"}, nil)
+	e.expect(http.StatusNoContent, "POST", "/blocks", a.AccessToken, map[string]string{"userId": b.ID}, nil)
+	// The blocked member's like can no longer create a match.
+	e.expect(http.StatusNotFound, "POST", "/swipes", b.AccessToken, map[string]string{"targetUserId": a.ID, "action": "like"}, nil)
+	var count int
+	_ = e.pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM matches WHERE user_a_id IN ($1::uuid, $2::uuid) AND user_b_id IN ($1::uuid, $2::uuid)`, a.ID, b.ID).Scan(&count)
+	if count != 0 {
+		t.Fatalf("blocked members must not match, got %d", count)
+	}
+	// Too-long passwords are a validation error, not a server error.
+	e.expect(http.StatusBadRequest, "POST", "/auth/register", "", map[string]string{"email": "long" + a.Email, "password": "a1" + strings.Repeat("x", 80)}, nil)
+}
+
 func TestDeleteAccountErasesData(t *testing.T) {
 	e := setupEnv(t)
 	m := e.register("delete")

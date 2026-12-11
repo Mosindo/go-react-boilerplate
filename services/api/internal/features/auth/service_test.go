@@ -21,7 +21,7 @@ func TestValidatePassword(t *testing.T) {
 	if err := ValidatePassword("Password123"); err != nil {
 		t.Fatalf("expected valid password: %v", err)
 	}
-	for _, bad := range []string{"short1", "onlyletters", "12345678", string(make([]byte, 129))} {
+	for _, bad := range []string{"short1", "onlyletters", "12345678", "a1" + string(make([]byte, 71))} {
 		if err := ValidatePassword(bad); !errors.Is(err, ErrWeakPassword) {
 			t.Fatalf("expected %q to be rejected", bad)
 		}

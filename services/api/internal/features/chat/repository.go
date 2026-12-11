@@ -44,6 +44,11 @@ func (r *PGRepository) Membership(ctx context.Context, matchID, userID string) (
 		JOIN preferences other_pr ON other_pr.user_id = other.id
 		JOIN preferences own_pr ON own_pr.user_id = $2
 		WHERE mt.id = $1 AND (mt.user_a_id = $2 OR mt.user_b_id = $2)
+		  AND NOT EXISTS (
+			SELECT 1 FROM blocks b
+			WHERE (b.blocker_id = mt.user_a_id AND b.blocked_id = mt.user_b_id)
+			   OR (b.blocker_id = mt.user_b_id AND b.blocked_id = mt.user_a_id)
+		  )
 	`, matchID, userID).Scan(&m.OtherUserID, &m.OtherReadReceipts, &m.OwnReadReceipts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return membership{}, errRepoNotFound

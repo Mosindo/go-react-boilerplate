@@ -78,7 +78,7 @@ func BodyLimit(maxBytes, maxMultipartBytes int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Body != nil {
 			limit := maxBytes
-			if strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") {
+			if strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") && strings.HasPrefix(c.Request.URL.Path, "/me/photos") {
 				limit = maxMultipartBytes
 			}
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)

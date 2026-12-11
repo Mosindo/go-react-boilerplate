@@ -124,6 +124,7 @@ func newRouter(cfg config.Config, pool *pgxpool.Pool, store storage.Storage, mai
 	swipeLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(120, time.Minute), "swipes")
 	messageLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(40, time.Minute), "messages")
 	uploadLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(30, 10*time.Minute), "uploads")
+	locationLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(10, time.Hour), "location")
 	reportLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(10, time.Hour), "reports")
 
 	notificationService := notifications.NewService(notifications.NewPGRepository(pool), hub)
@@ -147,7 +148,7 @@ func newRouter(cfg config.Config, pool *pgxpool.Pool, store storage.Storage, mai
 		CredentialLimit: credentialLimit,
 		RecoveryLimit:   recoveryLimit,
 	})
-	profiles.RegisterRoutes(r, profiles.NewHandler(profileService), requireUser)
+	profiles.RegisterRoutes(r, profiles.NewHandler(profileService), requireUser, locationLimit)
 	photos.RegisterRoutes(r, photos.NewHandler(photoService), requireUser, uploadLimit)
 	discovery.RegisterRoutes(r, discovery.NewHandler(discoveryService), requireUser)
 	matching.RegisterRoutes(r, matching.NewHandler(matchingService), requireUser, swipeLimit)
