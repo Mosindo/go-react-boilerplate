@@ -2,35 +2,33 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
+	"os/signal"
+	"syscall"
 	"time"
 
-	authfeature "example.com/api/internal/features/auth"
-	billingfeature "example.com/api/internal/features/billing"
-	chatfeature "example.com/api/internal/features/chat"
-	commentsfeature "example.com/api/internal/features/comments"
-	filesfeature "example.com/api/internal/features/files"
-	notificationsfeature "example.com/api/internal/features/notifications"
-	postsfeature "example.com/api/internal/features/posts"
-	usersfeature "example.com/api/internal/features/users"
+	"example.com/api/internal/features/auth"
+	"example.com/api/internal/features/chat"
+	"example.com/api/internal/features/discovery"
+	"example.com/api/internal/features/matching"
+	"example.com/api/internal/features/notifications"
+	"example.com/api/internal/features/photos"
+	"example.com/api/internal/features/profiles"
+	"example.com/api/internal/features/safety"
+	"example.com/api/internal/platform/authn"
 	"example.com/api/internal/platform/config"
 	"example.com/api/internal/platform/db"
 	platformhandlers "example.com/api/internal/platform/handlers"
+	"example.com/api/internal/platform/mailer"
+	"example.com/api/internal/platform/media"
 	"example.com/api/internal/platform/middleware"
+	"example.com/api/internal/platform/realtime"
+	"example.com/api/internal/platform/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-type app struct {
-	dbPool              *pgxpool.Pool
-	jwtSecret           []byte
-	stripeSecretKey     string
-	stripeWebhookSecret string
-	stripePriceID       string
-	appBaseURL          string
-	allowedOrigins      []string
-}
 
 func main() {
 	cfg, err := config.Load()
@@ -38,8 +36,10 @@ func main() {
 		log.Fatal(err)
 	}
 
-	ctx := context.Background()
-	pool, err := db.ConnectWithRetry(ctx, cfg.DatabaseURL, 10*time.Second, time.Second)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.ConnectWithRetry(ctx, cfg.DatabaseURL, 30*time.Second, time.Second)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -49,74 +49,110 @@ func main() {
 		log.Fatal(err)
 	}
 
-	a := &app{
-		dbPool:              pool,
-		jwtSecret:           []byte(cfg.JWTSecret),
-		stripeSecretKey:     cfg.StripeSecretKey,
-		stripeWebhookSecret: cfg.StripeWebhookSecret,
-		stripePriceID:       cfg.StripePriceID,
-		appBaseURL:          cfg.AppBaseURL,
-		allowedOrigins:      cfg.AllowedOrigins,
+	store, err := storage.NewLocalStorage(cfg.UploadDir)
+	if err != nil {
+		log.Fatal(err)
 	}
 
-	r := setupRouter(a)
-
-	addr := ":" + cfg.Port
-	log.Printf("api listening on %s", addr)
-	if err := r.Run(addr); err != nil {
+	if cfg.IsProduction() {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	router, err := newRouter(cfg, pool, store, buildMailer(cfg), realtime.NewHub())
+	if err != nil {
 		log.Fatal(err)
+	}
+
+	server := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	go func() {
+		log.Printf("api listening on %s (env=%s)", server.Addr, cfg.AppEnv)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown failed: %v", err)
 	}
 }
 
-func setupRouter(a *app) *gin.Engine {
+func buildMailer(cfg config.Config) mailer.Mailer {
+	switch {
+	case cfg.SMTP.Enabled():
+		return mailer.NewSMTPMailer(cfg.SMTP.Host, cfg.SMTP.Port, cfg.SMTP.Username, cfg.SMTP.Password, cfg.SMTP.From)
+	case cfg.IsProduction():
+		log.Printf("warning: SMTP_HOST is not set, password reset emails are disabled")
+		return mailer.DisabledMailer{}
+	default:
+		return mailer.LogMailer{}
+	}
+}
+
+// newRouter is the composition root: it wires repositories, services and handlers.
+func newRouter(cfg config.Config, pool *pgxpool.Pool, store storage.Storage, mail mailer.Mailer, hub *realtime.Hub) (*gin.Engine, error) {
 	r := gin.New()
+	if err := r.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		return nil, err
+	}
+	r.MaxMultipartMemory = 12 << 20
 	r.Use(gin.Recovery())
 	r.Use(middleware.SecurityHeaders())
-	r.Use(middleware.CORS(a.allowedOrigins))
+	r.Use(middleware.CORS(cfg.AllowedOrigins))
 	r.Use(middleware.RequestID())
 	r.Use(middleware.RequestStart())
 	r.Use(middleware.RequestMetrics())
 	r.Use(middleware.RequestLogger())
-	authRepo := authfeature.NewPGRepository(a.dbPool)
-	authService := authfeature.NewService(authRepo, a.jwtSecret)
-	authHandler := authfeature.NewHandler(authService)
-	usersRepo := usersfeature.NewPGRepository(a.dbPool)
-	usersService := usersfeature.NewService(usersRepo)
-	usersHandler := usersfeature.NewHandler(usersService)
-	chatRepo := chatfeature.NewPGRepository(a.dbPool)
-	chatService := chatfeature.NewService(chatRepo)
-	chatHandler := chatfeature.NewHandler(chatService)
-	postsRepo := postsfeature.NewPGRepository(a.dbPool)
-	postsService := postsfeature.NewService(postsRepo)
-	postsHandler := postsfeature.NewHandler(postsService)
-	commentsRepo := commentsfeature.NewPGRepository(a.dbPool)
-	commentsService := commentsfeature.NewService(commentsRepo)
-	commentsHandler := commentsfeature.NewHandler(commentsService)
-	notificationsRepo := notificationsfeature.NewPGRepository(a.dbPool)
-	notificationsService := notificationsfeature.NewService(notificationsRepo)
-	notificationsHandler := notificationsfeature.NewHandler(notificationsService)
-	filesRepo := filesfeature.NewPGRepository(a.dbPool)
-	filesService := filesfeature.NewService(filesRepo)
-	filesHandler := filesfeature.NewHandler(filesService)
-	billingRepo := billingfeature.NewPGRepository(a.dbPool)
-	billingService := billingfeature.NewService(billingRepo, billingfeature.Config{
-		StripeSecretKey:     a.stripeSecretKey,
-		StripeWebhookSecret: a.stripeWebhookSecret,
-		StripePriceID:       a.stripePriceID,
-		AppBaseURL:          a.appBaseURL,
-		HTTPClient:          &http.Client{Timeout: 10 * time.Second},
-	})
-	billingHandler := billingfeature.NewHandler(billingService)
-	requireUser := middleware.RequireUser(a.jwtSecret)
+	r.Use(middleware.BodyLimit(1 << 20))
 
-	r.GET("/health", platformhandlers.NewHealthHandler(a.dbPool))
-	authfeature.RegisterRoutes(r, authHandler, requireUser)
-	usersfeature.RegisterRoutes(r, usersHandler, requireUser)
-	chatfeature.RegisterRoutes(r, chatHandler, requireUser)
-	postsfeature.RegisterRoutes(r, postsHandler, requireUser)
-	commentsfeature.RegisterRoutes(r, commentsHandler, requireUser)
-	notificationsfeature.RegisterRoutes(r, notificationsHandler, requireUser)
-	filesfeature.RegisterRoutes(r, filesHandler, requireUser)
-	billingfeature.RegisterRoutes(r, billingHandler, requireUser)
-	return r
+	secret := []byte(cfg.JWTSecret)
+	authenticator := authn.NewAuthenticator(secret, authn.NewPGSessionChecker(pool))
+	signer := media.NewSigner(secret)
+	requireUser := middleware.RequireUser(authenticator)
+
+	// Abuse protection (per instance).
+	credentialLimit := middleware.RateLimitByIP(middleware.NewRateLimiter(20, time.Minute), "credentials")
+	recoveryLimit := middleware.RateLimitByIP(middleware.NewRateLimiter(5, 15*time.Minute), "recovery")
+	swipeLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(120, time.Minute), "swipes")
+	messageLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(40, time.Minute), "messages")
+	uploadLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(30, 10*time.Minute), "uploads")
+	reportLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(10, time.Hour), "reports")
+
+	notificationService := notifications.NewService(notifications.NewPGRepository(pool), hub)
+	profileService := profiles.NewService(profiles.NewPGRepository(pool), signer)
+	authService := auth.NewService(auth.NewPGRepository(pool), authenticator, mail, store, hub, secret)
+	photoService := photos.NewService(photos.NewPGRepository(pool), store, signer, profileService)
+	discoveryRepo := discovery.NewPGRepository(pool)
+	discoveryService := discovery.NewService(discoveryRepo, profileService, discovery.DefaultRanker(), !cfg.IsProduction())
+	matchingService := matching.NewService(matching.NewPGRepository(pool), profileService, notificationService, hub)
+	chatService := chat.NewService(chat.NewPGRepository(pool), profileService, notificationService, hub, hub)
+	safetyService := safety.NewService(safety.NewPGRepository(pool), hub)
+
+	gateway := realtime.NewGateway(hub, authenticator, cfg.AllowedOrigins, func(ctx context.Context, userID string) {
+		_ = discoveryRepo.TouchActivity(ctx, userID)
+	})
+
+	r.GET("/health", platformhandlers.NewHealthHandler(pool))
+	r.GET("/ws", gateway.Handle)
+	auth.RegisterRoutes(r, auth.NewHandler(authService), auth.RouteGuards{
+		RequireUser:     requireUser,
+		CredentialLimit: credentialLimit,
+		RecoveryLimit:   recoveryLimit,
+	})
+	profiles.RegisterRoutes(r, profiles.NewHandler(profileService), requireUser)
+	photos.RegisterRoutes(r, photos.NewHandler(photoService), requireUser, uploadLimit)
+	discovery.RegisterRoutes(r, discovery.NewHandler(discoveryService), requireUser)
+	matching.RegisterRoutes(r, matching.NewHandler(matchingService), requireUser, swipeLimit)
+	chat.RegisterRoutes(r, chat.NewHandler(chatService), requireUser, messageLimit)
+	safety.RegisterRoutes(r, safety.NewHandler(safetyService), requireUser, reportLimit)
+	notifications.RegisterRoutes(r, notifications.NewHandler(notificationService), requireUser)
+	return r, nil
 }
