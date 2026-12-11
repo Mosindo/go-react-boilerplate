@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
-import { Image, StyleSheet, View, type ImageStyle, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { Image } from "expo-image";
+import { StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import { Text } from "./Text";
 import { colors, controls } from "./tokens";
 
@@ -63,7 +64,7 @@ export function Avatar({ name, size = controls.avatar.md, style, textStyle, uri 
       ]}
     >
       {uri ? (
-        <Image source={{ uri }} style={styles.image as StyleProp<ImageStyle>} />
+        <Image accessibilityIgnoresInvertColors cachePolicy="memory-disk" contentFit="cover" recyclingKey={uri} source={{ uri }} style={styles.image} transition={150} />
       ) : (
         <Text
           style={textStyle}

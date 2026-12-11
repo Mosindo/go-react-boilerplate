@@ -24,7 +24,7 @@ export function FormField({
     <View style={[styles.container, containerStyle]}>
       {label ? (
         <View style={styles.labelRow}>
-          <Text tone="secondary" variant="label" weight="semibold">
+          <Text tone="muted" variant="label" weight="semibold">
             {label}
           </Text>
           {required ? (

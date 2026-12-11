@@ -42,7 +42,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
-    paddingBottom: spacing.xxxl + spacing.xl
+    paddingBottom: spacing.lg
   },
   centered: {
     justifyContent: "center"

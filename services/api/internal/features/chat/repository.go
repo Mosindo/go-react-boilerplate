@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -79,13 +80,14 @@ func (r *PGRepository) ListConversations(ctx context.Context, userID string, lim
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (conversationRow, error) {
 		var c conversationRow
 		var msgID, senderID, body *string
+		var createdAt *time.Time
 		var msg Message
-		err := row.Scan(&c.MatchID, &c.MatchedAt, &c.OtherUserID, &msgID, &senderID, &body, &msg.CreatedAt, &msg.ReadAt, &c.UnreadCount)
+		err := row.Scan(&c.MatchID, &c.MatchedAt, &c.OtherUserID, &msgID, &senderID, &body, &createdAt, &msg.ReadAt, &c.UnreadCount)
 		if err != nil {
 			return c, err
 		}
-		if msgID != nil {
-			msg.ID, msg.SenderID, msg.Body, msg.MatchID = *msgID, *senderID, *body, c.MatchID
+		if msgID != nil && createdAt != nil {
+			msg.ID, msg.SenderID, msg.Body, msg.MatchID, msg.CreatedAt = *msgID, *senderID, *body, c.MatchID, *createdAt
 			c.LastMessage = &msg
 		}
 		return c, nil

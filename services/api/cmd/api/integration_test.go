@@ -456,6 +456,18 @@ func TestDiscoveryMatchChatAndPermissions(t *testing.T) {
 	e.expect(http.StatusNotFound, "POST", "/notifications/"+notifs.Notifications[0].ID+"/read", alice.AccessToken, nil, nil)
 	e.expect(http.StatusNoContent, "POST", "/notifications/read-all", bob.AccessToken, nil, nil)
 
+	// A fresh match is listed as a conversation without messages.
+	var fresh struct {
+		Conversations []struct {
+			MatchID     string  `json:"matchId"`
+			LastMessage *string `json:"lastMessage"`
+		} `json:"conversations"`
+	}
+	e.expect(http.StatusOK, "GET", "/conversations", bob.AccessToken, nil, &fresh)
+	if len(fresh.Conversations) != 1 || fresh.Conversations[0].MatchID != matchID || fresh.Conversations[0].LastMessage != nil {
+		t.Fatalf("expected the new match without messages, got %+v", fresh)
+	}
+
 	// Chat: bob writes, alice receives it in real time.
 	var sent struct{ ID, Body string }
 	e.expect(http.StatusCreated, "POST", "/conversations/"+matchID+"/messages", bob.AccessToken, map[string]string{"body": "Salut Alice !"}, &sent)

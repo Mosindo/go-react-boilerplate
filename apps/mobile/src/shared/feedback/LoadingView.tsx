@@ -13,7 +13,7 @@ type LoadingViewProps = {
 
 export function LoadingView({
   fullScreen = false,
-  label = "Loading...",
+  label = "Chargement…",
   message,
   style,
   testID,

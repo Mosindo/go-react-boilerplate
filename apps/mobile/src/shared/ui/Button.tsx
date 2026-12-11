@@ -51,11 +51,11 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.lg
   },
   primary: {
-    backgroundColor: colors.text,
+    backgroundColor: colors.primary,
     ...shadows.card
   },
   secondary: {
-    backgroundColor: colors.primarySoft,
+    backgroundColor: colors.surfaceAccent,
     borderWidth: 1,
     borderColor: colors.primaryBorder
   },
@@ -70,7 +70,7 @@ const styles = StyleSheet.create({
     borderColor: colors.success
   },
   outline: {
-    backgroundColor: colors.backgroundElevated,
+    backgroundColor: "transparent",
     borderWidth: 1,
     borderColor: colors.border
   },
@@ -106,13 +106,13 @@ const variantStyles: Record<ButtonVariant, ViewStyle> = {
   ghost: styles.ghost
 };
 
-const textToneByVariant: Record<ButtonVariant, "default" | "inverse" | "primary" | "secondary"> = {
+const textToneByVariant: Record<ButtonVariant, "default" | "inverse" | "primary" | "muted"> = {
   primary: "inverse",
   secondary: "primary",
   destructive: "inverse",
   success: "inverse",
   outline: "default",
-  ghost: "secondary"
+  ghost: "muted"
 };
 
 const spinnerColorByVariant: Record<ButtonVariant, string> = {
@@ -120,8 +120,8 @@ const spinnerColorByVariant: Record<ButtonVariant, string> = {
   secondary: colors.primary,
   destructive: colors.inverse,
   success: colors.inverse,
-  outline: colors.secondary,
-  ghost: colors.secondary
+  outline: colors.text,
+  ghost: colors.textMuted
 };
 
 export function Button({

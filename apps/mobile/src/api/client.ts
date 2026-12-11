@@ -1,169 +1,164 @@
-import { Platform } from "react-native";
-import { getAccessToken } from "../store/tokenStore";
 import { showGlobalError } from "../shared/feedback";
-
-export type ApiErrorPayload = {
-  error?: string;
-};
-
-function normalizeBaseUrl(value: string): string {
-  return value.replace(/\/+$/, "");
-}
-
-function developmentFallbackBaseUrl(): string {
-  return Platform.OS === "android" ? "http://10.0.2.2:18080" : "http://localhost:18080";
-}
-
-function resolveApiBaseUrl(): string {
-  const explicitBaseUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
-  if (explicitBaseUrl) {
-    return normalizeBaseUrl(explicitBaseUrl);
-  }
-
-  if (__DEV__) {
-    return developmentFallbackBaseUrl();
-  }
-
-  return "";
-}
-
-export const API_BASE_URL = resolveApiBaseUrl();
+import { clearTokens, getTokens, saveTokens, type AuthTokens } from "../store/tokenStore";
+import { API_BASE_URL } from "./config";
+import { errorMessagesByCode } from "./errorMessages";
 
 export class ApiError extends Error {
-  public status: number;
-  public data: unknown;
+  public readonly status: number;
+  public readonly code: string;
 
-  constructor(status: number, data: unknown, message?: string) {
-    super(message ?? `API request failed (${status})`);
+  constructor(status: number, code: string, message: string) {
+    super(message);
     this.name = "ApiError";
     this.status = status;
-    this.data = data;
+    this.code = code;
   }
 }
 
-async function getToken(): Promise<string | null> {
-  return getAccessToken();
-}
+type RequestOptions = {
+  method?: "GET" | "POST" | "PUT" | "DELETE";
+  body?: unknown;
+  form?: FormData;
+  auth?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+};
 
-function mergeHeaders(base: HeadersInit | undefined, injected?: Record<string, string>): Headers {
-  const headers = new Headers();
+type ErrorPayload = { error?: string; code?: string };
 
-  headers.set("Accept", "application/json");
+const NETWORK_MESSAGE = "Connexion impossible. Vérifiez votre réseau et réessayez.";
 
-  if (base) {
-    new Headers(base).forEach((value, key) => {
-      headers.set(key, value);
-    });
+let refreshInFlight: Promise<AuthTokens | null> | null = null;
+
+/** Exchanges the refresh token once for all concurrent callers (single flight). */
+export function refreshTokens(): Promise<AuthTokens | null> {
+  if (refreshInFlight) {
+    return refreshInFlight;
   }
-
-  if (injected) {
-    for (const [k, v] of Object.entries(injected)) {
-      if (!headers.has(k)) {
-        headers.set(k, v);
+  const current = getTokens();
+  if (!current?.refreshToken) {
+    return Promise.resolve(null);
+  }
+  refreshInFlight = (async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ refreshToken: current.refreshToken })
+      });
+      if (response.status === 401) {
+        await clearTokens();
+        return null;
       }
+      if (!response.ok) {
+        return null;
+      }
+      const data = (await response.json()) as AuthTokens;
+      const next = { accessToken: data.accessToken, refreshToken: data.refreshToken };
+      await saveTokens(next);
+      return next;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
     }
-  }
-
-  return headers;
+  })();
+  return refreshInFlight;
 }
 
-function shouldSetJsonContentType(body: BodyInit | null | undefined): boolean {
-  return body !== undefined && body !== null && !(body instanceof FormData);
-}
-
-function formatNetworkHint(): string {
-  if (process.env.EXPO_PUBLIC_API_URL) {
-    return "Network error. Check your connection and API availability, then try again.";
-  }
-
-  if (!__DEV__) {
-    return "API base URL is not configured for this build. Set EXPO_PUBLIC_API_URL and try again.";
-  }
-
-  if (Platform.OS === "android") {
-    return "Network error. Android emulators usually need 10.0.2.2, and physical devices need EXPO_PUBLIC_API_URL set to your LAN IP.";
-  }
-
-  if (Platform.OS === "ios") {
-    return "Network error. iOS simulators can use localhost, but physical devices need EXPO_PUBLIC_API_URL set to your LAN IP.";
-  }
-
-  return "Network error. Check your connection and try again.";
-}
-
-function requireApiBaseUrl(): string {
-  if (API_BASE_URL) {
-    return API_BASE_URL;
-  }
-
-  const message = "API base URL is not configured. Set EXPO_PUBLIC_API_URL for this build.";
-  showGlobalError(message);
-  throw new Error(message);
-}
-
-export async function apiRequest<T = unknown>(path: string, options?: RequestInit): Promise<T> {
+async function send(path: string, options: RequestOptions, accessToken: string | null): Promise<Response> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+  const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
+  const forwardAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", forwardAbort, { once: true });
 
-  const token = await getToken();
-  const authHeader = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const headers: Record<string, string> = { Accept: "application/json" };
+  let body: BodyInit | undefined;
+  if (options.form) {
+    body = options.form;
+  } else if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
 
   try {
-    if (options?.signal) {
-      if (options.signal.aborted) {
-        controller.abort();
-      } else {
-        options.signal.addEventListener("abort", () => controller.abort(), { once: true });
-      }
-    }
-
-    const headers = mergeHeaders(options?.headers, authHeader);
-    if (!headers.has("Content-Type") && shouldSetJsonContentType(options?.body)) {
-      headers.set("Content-Type", "application/json");
-    }
-    const response = await fetch(`${requireApiBaseUrl()}${path}`, {
-      ...options,
+    return await fetch(`${API_BASE_URL}${path}`, {
+      method: options.method ?? "GET",
       headers,
+      body,
       signal: controller.signal
     });
-
-    if (!response.ok) {
-      const contentType = response.headers.get("content-type") ?? "";
-      let data: unknown = null;
-      try {
-        data = contentType.includes("application/json") ? await response.json() : await response.text();
-      } catch {
-        data = null;
-      }
-
-      const apiPayload = data as ApiErrorPayload | null;
-      let message = apiPayload?.error ?? `API request failed (${response.status})`;
-      if (response.status === 401) {
-        message = apiPayload?.error ?? "Your session is no longer valid. Please sign in again.";
-      }
-      if (response.status >= 500 || response.status === 401) {
-        showGlobalError(message);
-      }
-      throw new ApiError(response.status, data, message);
-    }
-
-    const text = await response.text();
-    if (!text) {
-      return undefined as T;
-    }
-    return JSON.parse(text) as T;
-  } catch (err) {
-    const name = (err as { name?: string }).name;
-    if (name === "AbortError") {
-      showGlobalError("The request timed out. Please try again.");
-      throw new Error("API request timeout (10s)");
-    }
-
-    if (err instanceof TypeError) {
-      showGlobalError(formatNetworkHint());
-    }
-    throw err;
   } finally {
     clearTimeout(timeoutId);
+    options.signal?.removeEventListener("abort", forwardAbort);
   }
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  let payload: ErrorPayload | null = null;
+  try {
+    payload = (await response.json()) as ErrorPayload;
+  } catch {
+    payload = null;
+  }
+  const code = payload?.code ?? (response.status === 429 ? "rate_limited" : "unknown");
+  const message = errorMessagesByCode[code] ?? payload?.error ?? `Erreur inattendue (${response.status})`;
+  return new ApiError(response.status, code, message);
+}
+
+/**
+ * Single entry point for REST calls. Adds the access token, transparently refreshes it once on
+ * 401, maps errors to ApiError and surfaces network/server failures in the global banner.
+ */
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  if (!API_BASE_URL) {
+    const message = "API non configurée : définissez EXPO_PUBLIC_API_URL.";
+    showGlobalError(message);
+    throw new ApiError(0, "not_configured", message);
+  }
+  const useAuth = options.auth !== false;
+
+  let response: Response;
+  try {
+    response = await send(path, options, useAuth ? getTokens()?.accessToken ?? null : null);
+    if (response.status === 401 && useAuth && getTokens()?.refreshToken) {
+      const refreshed = await refreshTokens();
+      if (refreshed) {
+        response = await send(path, options, refreshed.accessToken);
+      }
+    }
+  } catch (error) {
+    if ((error as { name?: string }).name === "AbortError" && options.signal?.aborted) {
+      throw error;
+    }
+    showGlobalError(NETWORK_MESSAGE);
+    throw new ApiError(0, "network_error", NETWORK_MESSAGE);
+  }
+
+  if (!response.ok) {
+    const error = await toApiError(response);
+    if (response.status >= 500) {
+      showGlobalError("Le service rencontre un problème. Réessayez dans un instant.");
+    }
+    if (response.status === 401 && useAuth) {
+      await clearTokens();
+    }
+    throw error;
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  const text = await response.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export function errorMessage(error: unknown, fallback = "Une erreur est survenue."): string {
+  if (error instanceof ApiError || error instanceof Error) {
+    return error.message || fallback;
+  }
+  return fallback;
 }

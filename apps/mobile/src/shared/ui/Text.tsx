@@ -3,7 +3,7 @@ import { StyleSheet, Text as RNText, type StyleProp, type TextProps as RNTextPro
 import { colors, fontWeights, typography } from "./tokens";
 
 export type TextVariant = "body" | "label" | "title" | "heading" | "caption" | "eyebrow" | "button";
-export type TextTone = "default" | "muted" | "primary" | "secondary" | "danger" | "success" | "inverse";
+export type TextTone = "default" | "muted" | "primary" | "secondary" | "danger" | "success" | "inverse" | "subtle";
 export type TextWeight = "regular" | "medium" | "semibold" | "bold";
 
 export type TextProps = RNTextProps & {
@@ -50,6 +50,9 @@ const styles = StyleSheet.create({
   },
   inverseTone: {
     color: colors.inverse
+  },
+  subtleTone: {
+    color: colors.textSubtle
   }
 });
 
@@ -77,7 +80,8 @@ const toneStyles: Record<TextTone, TextStyle> = {
   secondary: styles.secondaryTone,
   danger: styles.dangerTone,
   success: styles.successTone,
-  inverse: styles.inverseTone
+  inverse: styles.inverseTone,
+  subtle: styles.subtleTone
 };
 
 export function Text({

@@ -57,7 +57,7 @@ export function Notice({ description, style, title, tone = "default" }: NoticePr
       <Text tone={titleToneByNotice[tone]} variant="label" weight="bold">
         {title}
       </Text>
-      {description ? <Text tone="secondary">{description}</Text> : null}
+      {description ? <Text tone="muted">{description}</Text> : null}
     </View>
   );
 }

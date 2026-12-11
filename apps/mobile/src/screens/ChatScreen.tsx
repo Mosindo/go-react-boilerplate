@@ -1,415 +1,330 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  FlatList,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View
-} from "react-native";
-import {
-  listChatMessages,
-  listChats,
-  listUsers,
-  sendChatMessage,
-  type ChatMessage,
-  type ChatSummary,
-  type PlatformUser
-} from "../api/platform";
-import { EmptyView, ErrorView, LoadingView } from "../shared/feedback";
-import { Header, ScreenContainer, Section } from "../shared/layout";
-import { Avatar, Button, Card, Input, ListItem, MessageItem, Notice, Text, colors, radii, spacing } from "../shared/ui";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { useIsFocused } from "@react-navigation/native";
+import { useQueryClient } from "@tanstack/react-query";
+import { ApiError, errorMessage } from "../api/client";
+import { mediaUrl } from "../api/config";
+import { chatApi, discoveryApi, safetyApi } from "../api/dating";
+import type { Message } from "../api/types";
+import { appendMessage, chronological } from "../features/chat/cache";
+import { useAuth } from "../hooks/useAuth";
+import { useMessages } from "../hooks/queries";
+import { queryKeys } from "../lib/queryClient";
+import type { AppScreenProps } from "../navigation/types";
+import { EmptyView, showToast } from "../shared/feedback";
+import { dayLabel, messageTime } from "../shared/format/time";
+import { Avatar, IconButton, Loader, Sheet, Text, colors, radii, spacing, type SheetAction } from "../shared/ui";
 
-type ChatScreenProps = {
-  token: string;
-  currentUserId: string;
-};
+type Confirm = { title: string; message: string; label: string; run: () => Promise<void> } | null;
 
-type ChatTarget = {
-  user: PlatformUser;
-  lastMessage?: ChatSummary["lastMessage"];
-};
-
-const CHAT_LIST_POLL_MS = 8000;
-const CHAT_MESSAGES_POLL_MS = 3000;
-
-function formatChatError(error: unknown, fallback: string): string {
-  if (!(error instanceof Error) || !error.message) {
-    return fallback;
-  }
-  const message = error.message.toLowerCase();
-  if (message.includes("network") || message.includes("failed to fetch")) {
-    return "Network error. Check connection and retry.";
-  }
-  if (message.includes("timeout")) {
-    return "Request timed out. Please retry.";
-  }
-  return error.message;
-}
-
-function chatSummaryToTarget(chat: ChatSummary): ChatTarget {
-  return { user: chat.user, lastMessage: chat.lastMessage };
-}
-
-export default function ChatScreen({ token, currentUserId }: ChatScreenProps) {
-  const [chatList, setChatList] = useState<ChatSummary[]>([]);
-  const [directory, setDirectory] = useState<PlatformUser[]>([]);
-  const [selectedChat, setSelectedChat] = useState<ChatTarget | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+export default function ChatScreen({ navigation, route }: AppScreenProps<"Chat">) {
+  const { matchId, name, photoUrl, userId } = route.params;
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const focused = useIsFocused();
+  const query = useMessages(matchId);
   const [draft, setDraft] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const lobbyInFlight = useRef(false);
-  const messagesInFlight = useRef(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirm, setConfirm] = useState<Confirm>(null);
+  const lastMarked = useRef<string | null>(null);
 
-  const loadLobby = useCallback(async (silent = false) => {
-    if (lobbyInFlight.current) {
-      return;
-    }
+  const messages = useMemo(() => chronological(query.data), [query.data]);
+  const newestFirst = useMemo(() => [...messages].reverse(), [messages]);
+  const gone = query.error instanceof ApiError && query.error.status === 404;
 
-    lobbyInFlight.current = true;
-    if (!silent) {
-      setLoading(true);
-      setError(null);
-    }
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerTitle: () => (
+        <Pressable accessibilityLabel={`Voir le profil de ${name}`} onPress={() => navigation.navigate("ProfileView", { userId, matchId })} style={styles.headerTitle}>
+          <Avatar name={name} size={34} uri={mediaUrl(photoUrl)} />
+          <Text weight="bold">{name}</Text>
+        </Pressable>
+      ),
+      headerRight: () => <IconButton icon="ellipsis-horizontal" label="Options de la conversation" onPress={() => setMenuOpen(true)} size={38} testID="chat-menu" />
+    });
+  }, [matchId, name, navigation, photoUrl, userId]);
 
-    try {
-      const [nextChats, nextUsers] = await Promise.all([listChats(token), listUsers(token)]);
-      const filteredUsers = nextUsers.filter((user) => user.id !== currentUserId);
-
-      setChatList(nextChats);
-      setDirectory(filteredUsers);
-      setBackgroundError(null);
-      setSelectedChat((current) => {
-        if (!current) {
-          return null;
-        }
-
-        const existingChat = nextChats.find((chat) => chat.user.id === current.user.id);
-        if (existingChat) {
-          return chatSummaryToTarget(existingChat);
-        }
-
-        const existingUser = filteredUsers.find((user) => user.id === current.user.id);
-        if (existingUser) {
-          return { user: existingUser, lastMessage: current.lastMessage };
-        }
-
-        return current;
-      });
-    } catch (loadError) {
-      const formattedError = formatChatError(loadError, "could not load conversations");
-      if (silent) {
-        setBackgroundError(formattedError);
-      } else {
-        setError(formattedError);
-      }
-    } finally {
-      if (!silent) {
-        setLoading(false);
-      }
-      lobbyInFlight.current = false;
-    }
-  }, [token, currentUserId]);
-
-  const loadMessages = useCallback(
-    async (chat: ChatTarget, silent = false): Promise<boolean> => {
-      if (messagesInFlight.current) {
-        return true;
-      }
-
-      messagesInFlight.current = true;
-      if (!silent) {
-        setLoading(true);
-        setError(null);
-      }
-
-      try {
-        const nextMessages = await listChatMessages(token, chat.user.id);
-        setMessages(nextMessages);
-        setBackgroundError(null);
-        return true;
-      } catch (loadError) {
-        const formattedError = formatChatError(loadError, "could not load messages");
-        if (silent) {
-          setBackgroundError(formattedError);
-        } else {
-          setError(formattedError);
-        }
-        return false;
-      } finally {
-        if (!silent) {
-          setLoading(false);
-        }
-        messagesInFlight.current = false;
-      }
-    },
-    [token]
+  // Mark incoming messages as read while the conversation is on screen.
+  const newestIncomingUnread = useMemo(
+    () => [...messages].reverse().find((m) => m.senderId !== user?.id && !m.readAt)?.id ?? null,
+    [messages, user?.id]
   );
-
   useEffect(() => {
-    loadLobby();
-  }, [loadLobby]);
-
-  async function openChat(target: ChatTarget) {
-    setSelectedChat(target);
-    setError(null);
-    setBackgroundError(null);
-    const ok = await loadMessages(target);
-    if (!ok) {
-      setMessages([]);
-    }
-  }
-
-  async function onSend() {
-    if (!selectedChat) {
+    if (!focused || gone || !query.data) {
       return;
     }
-
-    const content = draft.trim();
-    if (!content) {
+    const marker = newestIncomingUnread ?? "initial";
+    if (lastMarked.current === marker) {
       return;
     }
+    lastMarked.current = marker;
+    void chatApi
+      .markRead(matchId)
+      .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.conversations }))
+      .catch(() => undefined);
+  }, [focused, gone, matchId, newestIncomingUnread, query.data, queryClient]);
 
+  const send = async () => {
+    const body = draft.trim();
+    if (!body || sending) {
+      return;
+    }
     setSending(true);
-    setError(null);
-    setBackgroundError(null);
     try {
-      const sent = await sendChatMessage(token, selectedChat.user.id, content);
-      setMessages((prev) => [...prev, sent]);
+      const message = await chatApi.send(matchId, body);
+      appendMessage(message);
       setDraft("");
-      await loadLobby(true);
-      await loadMessages(selectedChat, true);
-    } catch (sendError) {
-      setError(formatChatError(sendError, "could not send message"));
+      void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    } catch (err) {
+      showToast({ title: "Message non envoyé", body: errorMessage(err), tone: "danger" });
     } finally {
       setSending(false);
     }
+  };
+
+  const leave = async (task: () => Promise<void>, toast: string) => {
+    try {
+      await task();
+      queryClient.removeQueries({ queryKey: queryKeys.messages(matchId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+      showToast({ title: toast });
+      navigation.goBack();
+    } catch (err) {
+      showToast({ title: "Action impossible", body: errorMessage(err), tone: "danger" });
+    }
+  };
+
+  const menu: SheetAction[] = [
+    { label: "Voir le profil", onPress: () => navigation.navigate("ProfileView", { userId, matchId }) },
+    {
+      label: "Supprimer le match",
+      onPress: () =>
+        setConfirm({
+          title: `Supprimer le match avec ${name} ?`,
+          message: "La conversation sera supprimée pour vous deux et vous ne vous verrez plus dans la découverte.",
+          label: "Supprimer le match",
+          run: () => leave(() => discoveryApi.unmatch(matchId), "Match supprimé")
+        }),
+      testID: "chat-unmatch"
+    },
+    {
+      label: `Bloquer ${name}`,
+      destructive: true,
+      onPress: () =>
+        setConfirm({
+          title: `Bloquer ${name} ?`,
+          message: "Vous ne pourrez plus vous voir ni vous écrire. Cette personne ne sera pas prévenue.",
+          label: "Bloquer",
+          run: () => leave(() => safetyApi.block(userId), `${name} a été bloqué·e`)
+        }),
+      testID: "chat-block"
+    },
+    { label: "Signaler", destructive: true, onPress: () => navigation.navigate("Report", { userId, name }), testID: "chat-report" }
+  ];
+
+  if (gone) {
+    return (
+      <SafeAreaView edges={["left", "right", "bottom"]} style={[styles.safe, styles.center]}>
+        <EmptyView actionLabel="Retour" message="Ce match a pris fin." onAction={() => navigation.goBack()} title="Conversation indisponible" />
+      </SafeAreaView>
+    );
   }
 
-  async function reloadCurrentView() {
-    setBackgroundError(null);
-    if (selectedChat) {
-      await loadMessages(selectedChat);
-      return;
-    }
-    await loadLobby();
-  }
+  const lastOwnRead = [...messages].reverse().find((m) => m.senderId === user?.id);
 
-  useEffect(() => {
-    if (selectedChat) {
-      return;
-    }
-
-    const intervalId = setInterval(() => {
-      void loadLobby(true);
-    }, CHAT_LIST_POLL_MS);
-
-    return () => {
-      clearInterval(intervalId);
-    };
-  }, [selectedChat, loadLobby]);
-
-  useEffect(() => {
-    if (!selectedChat) {
-      return;
-    }
-
-    const intervalId = setInterval(() => {
-      void loadMessages(selectedChat, true);
-      void loadLobby(true);
-    }, CHAT_MESSAGES_POLL_MS);
-
-    return () => {
-      clearInterval(intervalId);
-    };
-  }, [selectedChat, loadMessages, loadLobby]);
-
-  const availableContacts = useMemo(
-    () => directory.filter((user) => !chatList.some((chat) => chat.user.id === user.id)),
-    [directory, chatList]
-  );
-
-  const title = useMemo(() => (selectedChat ? selectedChat.user.email : "Chat"), [selectedChat]);
-  const subtitle = selectedChat ? "Direct conversation" : "Conversations and team directory";
+  const renderItem = ({ item, index }: { item: Message; index: number }) => {
+    const mine = item.senderId === user?.id;
+    const older = newestFirst[index + 1];
+    const showDay = !older || new Date(older.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
+    return (
+      <View>
+        {showDay ? (
+          <Text style={styles.day} tone="subtle" variant="caption">
+            {dayLabel(item.createdAt)}
+          </Text>
+        ) : null}
+        <View style={[styles.bubbleRow, mine ? styles.mineRow : null]}>
+          <View style={[styles.bubble, mine ? styles.mine : styles.theirs]}>
+            <Text style={mine ? styles.mineText : undefined}>{item.body}</Text>
+            <Text style={[styles.time, mine ? styles.mineTime : null]} variant="caption">
+              {messageTime(item.createdAt)}
+            </Text>
+          </View>
+        </View>
+        {mine && lastOwnRead?.id === item.id && item.readAt ? (
+          <Text style={styles.read} tone="subtle" variant="caption">
+            Lu
+          </Text>
+        ) : null}
+      </View>
+    );
+  };
 
   return (
-    <ScreenContainer testID="chat-screen">
-      <Header
-        action={
-          <Button
-            disabled={loading || sending}
-            label="Reload"
-            onPress={reloadCurrentView}
-            size="sm"
-            testID="chat-reload-button"
-            variant="outline"
-          />
-        }
-        eyebrow="Inbox"
-        leading={
-          selectedChat ? (
-            <Button
-              label="Back"
-              onPress={() => {
-                setSelectedChat(null);
-                setMessages([]);
-                setDraft("");
-                setError(null);
-                setBackgroundError(null);
-              }}
-              size="sm"
-              testID="chat-back-button"
-              variant="ghost"
-            />
-          ) : null
-        }
-        style={styles.headerShell}
-        subtitle={subtitle}
-        title={title}
-      />
-
-      {error ? (
-        <ErrorView actionLabel="Retry" compact message={error} onAction={() => void reloadCurrentView()} style={styles.errorWrap} />
-      ) : null}
-
-      {!error && backgroundError ? (
-        <Notice
-          description="The chat UI is still usable, but the latest background refresh did not complete."
-          style={styles.warnWrap}
-          title={backgroundError}
-          tone="warning"
-        />
-      ) : null}
-
-      {loading ? (
-        <LoadingView
-          fullScreen
-          label={selectedChat ? "Loading conversation..." : "Loading chat workspace..."}
-          style={styles.loaderWrap}
-        />
-      ) : selectedChat ? (
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.chatWrap}>
+    <SafeAreaView edges={["left", "right", "bottom"]} style={styles.safe} testID="chat-screen">
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={90} style={styles.flex}>
+        {query.isLoading ? (
+          <Loader fullScreen />
+        ) : (
           <FlatList
-            contentContainerStyle={styles.messageList}
-            data={messages}
-            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.list}
+            data={newestFirst}
+            inverted={messages.length > 0}
+            keyExtractor={(m) => m.id}
             ListEmptyComponent={
-              <EmptyView
-                message="Start with a quick hello to open the conversation."
-                title="No messages yet"
-              />
+              <View style={styles.emptyChat}>
+                <Avatar name={name} size={96} uri={mediaUrl(photoUrl)} />
+                <Text variant="heading" weight="bold">
+                  Vous avez matché avec {name}
+                </Text>
+                <Text style={styles.centerText} tone="muted">
+                  Un mot sur un centre d’intérêt commun est souvent le meilleur début.
+                </Text>
+              </View>
             }
-            renderItem={({ item }) => {
-              const mine = item.senderUserId === currentUserId;
-              return <MessageItem content={item.content} mine={mine} />;
+            ListFooterComponent={query.isFetchingNextPage ? <Loader size="small" /> : null}
+            onEndReached={() => {
+              if (query.hasNextPage && !query.isFetchingNextPage) {
+                void query.fetchNextPage();
+              }
             }}
+            onEndReachedThreshold={0.3}
+            renderItem={renderItem}
           />
+        )}
+        <View style={styles.composer}>
+          <TextInput
+            accessibilityLabel="Votre message"
+            maxLength={2000}
+            multiline
+            onChangeText={setDraft}
+            placeholder="Écrire un message…"
+            placeholderTextColor={colors.textSubtle}
+            style={styles.input}
+            testID="chat-input"
+            value={draft}
+          />
+          <IconButton
+            background={draft.trim() ? colors.primary : colors.surface}
+            color={draft.trim() ? colors.primaryForeground : colors.textSubtle}
+            disabled={!draft.trim() || sending}
+            icon="arrow-up"
+            label="Envoyer"
+            onPress={() => void send()}
+            size={44}
+            testID="chat-send"
+          />
+        </View>
+      </KeyboardAvoidingView>
 
-          <View style={styles.composer}>
-            <Input
-              containerStyle={styles.inputWrap}
-              onChangeText={setDraft}
-              placeholder="Write a message..."
-              style={styles.input}
-              testID="chat-message-input"
-              value={draft}
-            />
-            <Button
-              disabled={loading}
-              label="Send"
-              loading={sending}
-              onPress={onSend}
-              size="sm"
-              testID="chat-send-button"
-            />
-          </View>
-        </KeyboardAvoidingView>
-      ) : (
-        <ScrollView contentContainerStyle={styles.scrollContent}>
-          <Section eyebrow="Inbox" title="Recent conversations">
-            {chatList.length === 0 ? (
-              <EmptyView message="New conversations will appear here as soon as you start messaging." title="No conversations yet" />
-            ) : null}
-            {chatList.map((chat) => (
-              <ListItem
-                key={chat.user.id}
-                disabled={loading || sending}
-                leading={<Avatar name={chat.user.email} size={40} />}
-                onPress={() => void openChat(chatSummaryToTarget(chat))}
-                style={loading || sending ? styles.chatCardDisabled : null}
-                subtitle={chat.lastMessage?.content ?? "Open conversation"}
-                testID={`chat-open-${chat.user.id}`}
-                title={chat.user.email}
-              />
-            ))}
-          </Section>
-
-          <Section eyebrow="Directory" title="Start a new conversation">
-            {availableContacts.length === 0 ? (
-              <EmptyView message="Invite more teammates to unlock new conversations." title="No additional members available" />
-            ) : null}
-            {availableContacts.map((user) => (
-              <ListItem
-                key={user.id}
-                disabled={loading || sending}
-                leading={<Avatar name={user.email} size={40} />}
-                onPress={() => void openChat({ user })}
-                style={loading || sending ? styles.chatCardDisabled : null}
-                subtitle="Message this member"
-                title={user.email}
-                variant="muted"
-              />
-            ))}
-          </Section>
-        </ScrollView>
-      )}
-    </ScreenContainer>
+      <Sheet actions={menu} onClose={() => setMenuOpen(false)} title={name} visible={menuOpen} />
+      <Sheet
+        actions={confirm ? [{ label: confirm.label, destructive: true, onPress: () => void confirm.run(), testID: "confirm-action" }] : []}
+        message={confirm?.message}
+        onClose={() => setConfirm(null)}
+        title={confirm?.title}
+        visible={confirm !== null}
+      />
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  headerShell: {
-    marginBottom: spacing.md,
+  safe: {
+    flex: 1,
+    backgroundColor: colors.background
   },
-  scrollContent: {
-    paddingBottom: spacing.xxxl
+  center: {
+    justifyContent: "center",
+    padding: spacing.lg
   },
-  chatCardDisabled: {
-    opacity: 0.7
-  },
-  errorWrap: {
-    marginBottom: spacing.sm,
-  },
-  warnWrap: {
-    marginBottom: spacing.sm,
-  },
-  loaderWrap: {
+  flex: {
     flex: 1
   },
-  chatWrap: {
-    flex: 1
+  headerTitle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm
   },
-  messageList: {
-    paddingBottom: spacing.md
+  list: {
+    flexGrow: 1,
+    padding: spacing.lg,
+    gap: spacing.xs,
+    width: "100%",
+    maxWidth: 760,
+    alignSelf: "center"
+  },
+  day: {
+    textAlign: "center",
+    marginVertical: spacing.md,
+    textTransform: "capitalize"
+  },
+  bubbleRow: {
+    flexDirection: "row"
+  },
+  mineRow: {
+    justifyContent: "flex-end"
+  },
+  bubble: {
+    maxWidth: "80%",
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    gap: 2
+  },
+  mine: {
+    backgroundColor: colors.primary,
+    borderBottomRightRadius: radii.xs
+  },
+  theirs: {
+    backgroundColor: colors.surface,
+    borderBottomLeftRadius: radii.xs
+  },
+  mineText: {
+    color: colors.primaryForeground
+  },
+  time: {
+    alignSelf: "flex-end",
+    color: colors.textSubtle
+  },
+  mineTime: {
+    color: "rgba(26, 15, 18, 0.65)"
+  },
+  read: {
+    alignSelf: "flex-end",
+    marginTop: 2
+  },
+  emptyChat: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.md,
+    paddingVertical: spacing.xxxl
+  },
+  centerText: {
+    textAlign: "center"
   },
   composer: {
     flexDirection: "row",
     alignItems: "flex-end",
     gap: spacing.sm,
-    padding: spacing.sm,
-    backgroundColor: colors.backgroundElevated,
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: colors.border
-  },
-  inputWrap: {
-    flex: 1
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    backgroundColor: colors.backgroundElevated
   },
   input: {
-    minHeight: 48
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 140,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.surface,
+    color: colors.text,
+    fontSize: 15
   }
 });
