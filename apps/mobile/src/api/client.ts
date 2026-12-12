@@ -1,17 +1,16 @@
 import { Platform } from "react-native";
-import { getAccessToken } from "../store/tokenStore";
-import { showGlobalError } from "../shared/feedback";
+import { clearTokens, peekTokens, saveTokens } from "../store/tokenStore";
+import type { AuthResponse } from "./types";
 
-export type ApiErrorPayload = {
+type ApiErrorPayload = {
   error?: string;
+  code?: string;
 };
+
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function normalizeBaseUrl(value: string): string {
   return value.replace(/\/+$/, "");
-}
-
-function developmentFallbackBaseUrl(): string {
-  return Platform.OS === "android" ? "http://10.0.2.2:18080" : "http://localhost:18080";
 }
 
 function resolveApiBaseUrl(): string {
@@ -19,151 +18,176 @@ function resolveApiBaseUrl(): string {
   if (explicitBaseUrl) {
     return normalizeBaseUrl(explicitBaseUrl);
   }
-
   if (__DEV__) {
-    return developmentFallbackBaseUrl();
+    return Platform.OS === "android" ? "http://10.0.2.2:18080" : "http://localhost:18080";
   }
-
   return "";
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
 
 export class ApiError extends Error {
-  public status: number;
-  public data: unknown;
+  public readonly status: number;
+  public readonly code: string;
+  public readonly data: unknown;
 
-  constructor(status: number, data: unknown, message?: string) {
-    super(message ?? `API request failed (${status})`);
+  constructor(status: number, code: string, message: string, data: unknown = null) {
+    super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
     this.data = data;
   }
 }
 
-async function getToken(): Promise<string | null> {
-  return getAccessToken();
+export function isApiError(error: unknown, code?: string): error is ApiError {
+  return error instanceof ApiError && (code === undefined || error.code === code);
 }
 
-function mergeHeaders(base: HeadersInit | undefined, injected?: Record<string, string>): Headers {
-  const headers = new Headers();
-
-  headers.set("Accept", "application/json");
-
-  if (base) {
-    new Headers(base).forEach((value, key) => {
-      headers.set(key, value);
-    });
+export function errorMessage(error: unknown, fallback = "Something went wrong. Please try again."): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
   }
-
-  if (injected) {
-    for (const [k, v] of Object.entries(injected)) {
-      if (!headers.has(k)) {
-        headers.set(k, v);
-      }
-    }
-  }
-
-  return headers;
+  return fallback;
 }
 
-function shouldSetJsonContentType(body: BodyInit | null | undefined): boolean {
-  return body !== undefined && body !== null && !(body instanceof FormData);
+/** Resolves a relative API path (such as a signed photo URL) against the API base URL. */
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+  return `${API_BASE_URL}${path.startsWith("/") ? "" : "/"}${path}`;
 }
 
-function formatNetworkHint(): string {
-  if (process.env.EXPO_PUBLIC_API_URL) {
-    return "Network error. Check your connection and API availability, then try again.";
-  }
+type SessionExpiredListener = () => void;
+const sessionExpiredListeners = new Set<SessionExpiredListener>();
 
-  if (!__DEV__) {
-    return "API base URL is not configured for this build. Set EXPO_PUBLIC_API_URL and try again.";
-  }
-
-  if (Platform.OS === "android") {
-    return "Network error. Android emulators usually need 10.0.2.2, and physical devices need EXPO_PUBLIC_API_URL set to your LAN IP.";
-  }
-
-  if (Platform.OS === "ios") {
-    return "Network error. iOS simulators can use localhost, but physical devices need EXPO_PUBLIC_API_URL set to your LAN IP.";
-  }
-
-  return "Network error. Check your connection and try again.";
+export function onSessionExpired(listener: SessionExpiredListener): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
 }
 
-function requireApiBaseUrl(): string {
-  if (API_BASE_URL) {
-    return API_BASE_URL;
+function requireBaseUrl(): string {
+  if (!API_BASE_URL) {
+    throw new ApiError(0, "config_error", "The API URL is not configured. Set EXPO_PUBLIC_API_URL for this build.");
   }
-
-  const message = "API base URL is not configured. Set EXPO_PUBLIC_API_URL for this build.";
-  showGlobalError(message);
-  throw new Error(message);
+  return API_BASE_URL;
 }
 
-export async function apiRequest<T = unknown>(path: string, options?: RequestInit): Promise<T> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+function networkHint(): string {
+  if (process.env.EXPO_PUBLIC_API_URL || Platform.OS === "web") {
+    return "We couldn't reach Lueur. Check your connection and try again.";
+  }
+  return "We couldn't reach the API. Physical devices need EXPO_PUBLIC_API_URL set to your computer's LAN IP.";
+}
 
-  const token = await getToken();
-  const authHeader = token ? { Authorization: `Bearer ${token}` } : undefined;
-
+async function parseBody(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (!text) {
+    return undefined;
+  }
   try {
-    if (options?.signal) {
-      if (options.signal.aborted) {
-        controller.abort();
-      } else {
-        options.signal.addEventListener("abort", () => controller.abort(), { once: true });
-      }
-    }
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
 
-    const headers = mergeHeaders(options?.headers, authHeader);
-    if (!headers.has("Content-Type") && shouldSetJsonContentType(options?.body)) {
-      headers.set("Content-Type", "application/json");
+async function rawFetch(path: string, init: RequestInit, accessToken: string | null): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const headers = new Headers(init.headers);
+  headers.set("Accept", "application/json");
+  if (init.body !== undefined && init.body !== null && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (accessToken) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+  try {
+    return await fetch(`${requireBaseUrl()}${path}`, { ...init, headers, signal: controller.signal });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
     }
-    const response = await fetch(`${requireApiBaseUrl()}${path}`, {
-      ...options,
-      headers,
-      signal: controller.signal
-    });
-
-    if (!response.ok) {
-      const contentType = response.headers.get("content-type") ?? "";
-      let data: unknown = null;
-      try {
-        data = contentType.includes("application/json") ? await response.json() : await response.text();
-      } catch {
-        data = null;
-      }
-
-      const apiPayload = data as ApiErrorPayload | null;
-      let message = apiPayload?.error ?? `API request failed (${response.status})`;
-      if (response.status === 401) {
-        message = apiPayload?.error ?? "Your session is no longer valid. Please sign in again.";
-      }
-      if (response.status >= 500 || response.status === 401) {
-        showGlobalError(message);
-      }
-      throw new ApiError(response.status, data, message);
+    if ((error as { name?: string }).name === "AbortError") {
+      throw new ApiError(0, "timeout", "The request took too long. Please try again.");
     }
-
-    const text = await response.text();
-    if (!text) {
-      return undefined as T;
-    }
-    return JSON.parse(text) as T;
-  } catch (err) {
-    const name = (err as { name?: string }).name;
-    if (name === "AbortError") {
-      showGlobalError("The request timed out. Please try again.");
-      throw new Error("API request timeout (10s)");
-    }
-
-    if (err instanceof TypeError) {
-      showGlobalError(formatNetworkHint());
-    }
-    throw err;
+    throw new ApiError(0, "network_error", networkHint());
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+/** Rotates the refresh token once, sharing the result between concurrent callers. */
+function refreshAccessToken(): Promise<boolean> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+  refreshInFlight = (async () => {
+    const tokens = peekTokens();
+    if (!tokens?.refreshToken) {
+      return false;
+    }
+    try {
+      const response = await rawFetch(
+        "/auth/refresh",
+        { method: "POST", body: JSON.stringify({ refreshToken: tokens.refreshToken }) },
+        null
+      );
+      if (!response.ok) {
+        return false;
+      }
+      const session = (await parseBody(response)) as AuthResponse;
+      await saveTokens({ accessToken: session.accessToken, refreshToken: session.refreshToken });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  void refreshInFlight.finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+type RequestOptions = RequestInit & {
+  /** Skip bearer token injection and automatic refresh (auth endpoints). */
+  anonymous?: boolean;
+};
+
+export async function apiRequest<T = void>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { anonymous = false, ...init } = options;
+  let response = await rawFetch(path, init, anonymous ? null : peekTokens()?.accessToken ?? null);
+
+  if (response.status === 401 && !anonymous && peekTokens()) {
+    const refreshed = await refreshAccessToken();
+    if (refreshed) {
+      response = await rawFetch(path, init, peekTokens()?.accessToken ?? null);
+    } else {
+      await clearTokens();
+      sessionExpiredListeners.forEach((listener) => listener());
+    }
+  }
+
+  const data = await parseBody(response);
+  if (!response.ok) {
+    const payload = (data ?? {}) as ApiErrorPayload;
+    const message =
+      typeof payload.error === "string" && payload.error
+        ? payload.error
+        : response.status === 401
+          ? "Your session has ended. Please sign in again."
+          : `Request failed (${response.status}).`;
+    throw new ApiError(response.status, payload.code ?? "http_error", message, data);
+  }
+  return data as T;
+}
+
+export function jsonBody(value: unknown): string {
+  return JSON.stringify(value);
 }

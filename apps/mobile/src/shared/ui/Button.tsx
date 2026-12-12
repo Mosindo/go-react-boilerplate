@@ -1,170 +1,80 @@
-import React, { type ReactNode } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  View,
-  type PressableProps,
-  type StyleProp,
-  type TextStyle,
-  type ViewStyle
-} from "react-native";
-import { Text } from "./Text";
-import { colors, controls, radii, shadows, spacing } from "./tokens";
+import React from "react";
+import { ActivityIndicator, Pressable, StyleSheet, View, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
+import { useTheme } from "../../theme";
+import { Text, type TextTone } from "./Text";
 
-export type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "destructive" | "success";
-export type ButtonSize = "sm" | "md" | "lg";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 
-export type ButtonProps = Omit<PressableProps, "children" | "style"> & {
-  children?: ReactNode;
-  label?: string;
-  loading?: boolean;
+export type ButtonProps = Omit<PressableProps, "style" | "children"> & {
+  label: string;
   variant?: ButtonVariant;
-  size?: ButtonSize;
+  loading?: boolean;
   fullWidth?: boolean;
+  compact?: boolean;
   style?: StyleProp<ViewStyle>;
-  textStyle?: StyleProp<TextStyle>;
-};
-
-const styles = StyleSheet.create({
-  base: {
-    borderRadius: radii.lg,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  fullWidth: {
-    width: "100%"
-  },
-  small: {
-    minHeight: controls.button.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm
-  },
-  medium: {
-    minHeight: controls.button.md,
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.md
-  },
-  large: {
-    minHeight: controls.button.lg,
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.lg
-  },
-  primary: {
-    backgroundColor: colors.text,
-    ...shadows.card
-  },
-  secondary: {
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder
-  },
-  destructive: {
-    backgroundColor: colors.danger,
-    borderWidth: 1,
-    borderColor: colors.danger
-  },
-  success: {
-    backgroundColor: colors.success,
-    borderWidth: 1,
-    borderColor: colors.success
-  },
-  outline: {
-    backgroundColor: colors.backgroundElevated,
-    borderWidth: 1,
-    borderColor: colors.border
-  },
-  ghost: {
-    backgroundColor: "transparent"
-  },
-  disabled: {
-    opacity: 0.55
-  },
-  pressed: {
-    opacity: 0.9
-  },
-  content: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm
-  }
-});
-
-const sizeStyles: Record<ButtonSize, ViewStyle> = {
-  sm: styles.small,
-  md: styles.medium,
-  lg: styles.large
-};
-
-const variantStyles: Record<ButtonVariant, ViewStyle> = {
-  primary: styles.primary,
-  secondary: styles.secondary,
-  destructive: styles.destructive,
-  success: styles.success,
-  outline: styles.outline,
-  ghost: styles.ghost
-};
-
-const textToneByVariant: Record<ButtonVariant, "default" | "inverse" | "primary" | "secondary"> = {
-  primary: "inverse",
-  secondary: "primary",
-  destructive: "inverse",
-  success: "inverse",
-  outline: "default",
-  ghost: "secondary"
-};
-
-const spinnerColorByVariant: Record<ButtonVariant, string> = {
-  primary: colors.inverse,
-  secondary: colors.primary,
-  destructive: colors.inverse,
-  success: colors.inverse,
-  outline: colors.secondary,
-  ghost: colors.secondary
 };
 
 export function Button({
-  children,
+  label,
+  variant = "primary",
+  loading = false,
   disabled,
   fullWidth = false,
-  label,
-  loading = false,
-  size = "md",
+  compact = false,
   style,
-  textStyle,
-  variant = "primary",
   ...props
 }: ButtonProps) {
-  const buttonDisabled = disabled || loading;
-  const textTone = textToneByVariant[variant];
-  const labelNode = typeof children === "string" ? children : label;
+  const { colors, radii, spacing } = useTheme();
+  const isDisabled = disabled || loading;
+
+  const palette: Record<ButtonVariant, { bg: string; border: string; tone: TextTone; spinner: string }> = {
+    primary: { bg: colors.accent, border: colors.accent, tone: "onAccent", spinner: colors.onAccent },
+    secondary: { bg: colors.surface, border: colors.border, tone: "default", spinner: colors.text },
+    ghost: { bg: "transparent", border: "transparent", tone: "accent", spinner: colors.accentText },
+    danger: { bg: colors.dangerSoft, border: colors.dangerSoft, tone: "danger", spinner: colors.danger }
+  };
+  const current = palette[variant];
 
   return (
     <Pressable
       accessibilityRole="button"
-      disabled={buttonDisabled}
+      accessibilityLabel={props.accessibilityLabel ?? label}
+      accessibilityState={{ disabled: !!isDisabled, busy: loading }}
+      disabled={isDisabled}
       style={({ pressed }) => [
         styles.base,
-        sizeStyles[size],
-        variantStyles[variant],
+        {
+          backgroundColor: current.bg,
+          borderColor: current.border,
+          borderRadius: radii.pill,
+          minHeight: compact ? 40 : 52,
+          paddingHorizontal: compact ? spacing.md : spacing.xl
+        },
         fullWidth ? styles.fullWidth : null,
-        buttonDisabled ? styles.disabled : null,
+        isDisabled ? styles.disabled : null,
         pressed ? styles.pressed : null,
         style
       ]}
       {...props}
     >
       <View style={styles.content}>
-        {loading ? <ActivityIndicator color={spinnerColorByVariant[variant]} size="small" /> : null}
-        {labelNode ? (
-          <Text style={textStyle} tone={textTone} variant="button" weight="bold">
-            {labelNode}
-          </Text>
-        ) : (
-          children
-        )}
+        {loading ? <ActivityIndicator color={current.spinner} size="small" /> : null}
+        <Text variant="label" tone={current.tone}>
+          {label}
+        </Text>
       </View>
     </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  base: {
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1
+  },
+  fullWidth: { alignSelf: "stretch" },
+  disabled: { opacity: 0.5 },
+  pressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
+  content: { flexDirection: "row", alignItems: "center", gap: 8 }
+});

@@ -1,92 +1,73 @@
-import React, { useState } from "react";
-import {
-  StyleSheet,
-  TextInput as RNTextInput,
-  type StyleProp,
-  type TextInputProps as RNTextInputProps,
-  type TextStyle,
-  type ViewStyle
-} from "react-native";
-import { FormField } from "./FormField";
-import { colors, controls, radii, shadows, spacing, typography } from "./tokens";
+import React, { forwardRef, useState } from "react";
+import { StyleSheet, TextInput, View, type TextInputProps } from "react-native";
+import { useTheme } from "../../theme";
+import { Text } from "./Text";
 
-export type InputProps = Omit<RNTextInputProps, "style"> & {
+export type InputProps = TextInputProps & {
   label?: string;
-  helperText?: string;
+  hint?: string;
   error?: string | null;
-  style?: StyleProp<TextStyle>;
-  containerStyle?: StyleProp<ViewStyle>;
 };
 
-const styles = StyleSheet.create({
-  input: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.lg,
-    backgroundColor: colors.backgroundElevated,
-    color: colors.text,
-    ...typography.body,
-    minHeight: controls.input.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md
-  },
-  multiline: {
-    minHeight: controls.input.multiline,
-    textAlignVertical: "top"
-  },
-  inputFocused: {
-    borderColor: colors.primary,
-    backgroundColor: colors.surface,
-    ...shadows.focus
-  },
-  inputError: {
-    borderColor: colors.danger
-  },
-  inputDisabled: {
-    backgroundColor: colors.surfaceMuted,
-    borderColor: colors.borderStrong,
-    color: colors.textMuted
-  }
-});
-
-export function Input({
-  containerStyle,
-  error,
-  helperText,
-  label,
-  multiline,
-  style,
-  onBlur,
-  onFocus,
-  ...props
-}: InputProps) {
+export const Input = forwardRef<TextInput, InputProps>(function Input(
+  { label, hint, error, style, multiline, onFocus, onBlur, ...props },
+  ref
+) {
+  const { colors, radii, spacing, typography } = useTheme();
   const [focused, setFocused] = useState(false);
-  const disabled = props.editable === false;
+  const borderColor = error ? colors.danger : focused ? colors.accent : colors.border;
 
   return (
-    <FormField containerStyle={containerStyle} error={error} helperText={helperText} label={label}>
-      <RNTextInput
+    <View style={styles.wrap}>
+      {label ? (
+        <Text variant="label" style={{ marginBottom: spacing.xs }}>
+          {label}
+        </Text>
+      ) : null}
+      <TextInput
+        ref={ref}
+        accessibilityLabel={props.accessibilityLabel ?? label}
+        placeholderTextColor={colors.textSubtle}
         multiline={multiline}
-        onBlur={(event) => {
-          setFocused(false);
-          onBlur?.(event);
-        }}
         onFocus={(event) => {
           setFocused(true);
           onFocus?.(event);
         }}
-        placeholderTextColor={colors.textMuted}
-        selectionColor={colors.primary}
+        onBlur={(event) => {
+          setFocused(false);
+          onBlur?.(event);
+        }}
         style={[
+          typography.body,
+          {
+            color: colors.text,
+            backgroundColor: colors.surface,
+            borderColor,
+            borderRadius: radii.md,
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.sm,
+            minHeight: multiline ? 112 : 52,
+            textAlignVertical: multiline ? "top" : "center"
+          },
           styles.input,
-          multiline ? styles.multiline : null,
-          focused && !disabled ? styles.inputFocused : null,
-          error ? styles.inputError : null,
-          disabled ? styles.inputDisabled : null,
           style
         ]}
         {...props}
       />
-    </FormField>
+      {error ? (
+        <Text variant="caption" tone="danger" style={{ marginTop: spacing.xxs }} accessibilityLiveRegion="polite">
+          {error}
+        </Text>
+      ) : hint ? (
+        <Text variant="caption" tone="muted" style={{ marginTop: spacing.xxs }}>
+          {hint}
+        </Text>
+      ) : null}
+    </View>
   );
-}
+});
+
+const styles = StyleSheet.create({
+  wrap: { alignSelf: "stretch" },
+  input: { borderWidth: 1.5 }
+});

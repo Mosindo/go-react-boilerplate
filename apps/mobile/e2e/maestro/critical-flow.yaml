@@ -1,10 +1,13 @@
+# Native smoke flow (Android/iOS) for Lueur. Run with scripts/run-maestro.sh.
+# Covers sign-up and the onboarding steps up to photos; photo selection uses the
+# system picker, so pick a photo manually or pre-seed the gallery on the device.
 appId: ${APP_ID}
-name: go-react-saas Critical Flow
+name: Lueur sign-up and onboarding
 ---
 - launchApp:
     clearState: true
-
-- assertVisible: Login
+- tapOn:
+    id: welcome-register-button
 - tapOn:
     id: auth-email-input
 - inputText: ${TEST_EMAIL}
@@ -13,36 +16,33 @@ name: go-react-saas Critical Flow
 - inputText: ${TEST_PASSWORD}
 - tapOn:
     id: auth-submit-button
-
 - assertVisible:
-    id: home-screen
-
+    id: onboarding-first-name-input
 - tapOn:
-    id: home-post-title-input
-- inputText: Maestro go-react-saas post
+    id: onboarding-first-name-input
+- inputText: Maestro
 - tapOn:
-    id: home-post-body-input
-- inputText: Validating the generic home feed from the UI flow.
+    id: onboarding-birthdate-input
+- inputText: 1992-03-14
 - tapOn:
-    id: home-post-submit-button
-- assertVisible: Maestro go-react-saas post
-
-- tapOn: Chat
+    id: onboarding-gender-nonbinary
+- tapOn:
+    id: onboarding-next-button
+- tapOn:
+    id: onboarding-interested-woman
+- tapOn:
+    id: onboarding-interested-man
+- tapOn:
+    id: onboarding-next-button
+- tapOn:
+    id: onboarding-bio-input
+- inputText: Testing Lueur end to end.
+- tapOn:
+    id: onboarding-city-input
+- inputText: Lyon
+- tapOn:
+    id: interest-chip-coffee
+- tapOn:
+    id: onboarding-next-button
 - assertVisible:
-    id: chat-screen
-- tapOn: ${CONTACT_EMAIL}
-- tapOn:
-    id: chat-message-input
-- inputText: maestro ui ping
-- tapOn:
-    id: chat-send-button
-- assertVisible: maestro ui ping
-
-- tapOn: Notifications
-- assertVisible:
-    id: notifications-screen
-- assertVisible: ${NOTIFICATION_TITLE}
-
-- tapOn: Profile
-- assertVisible:
-    id: profile-screen
+    id: onboarding-add-photo-button

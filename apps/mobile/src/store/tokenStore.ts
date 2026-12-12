@@ -1,64 +1,76 @@
 import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
 
 export type AuthTokens = {
   accessToken: string;
   refreshToken: string;
 };
 
-const TOKENS_KEY = "boilerplate.auth.tokens";
+type Listener = (tokens: AuthTokens | null) => void;
+
+const TOKENS_KEY = "lueur.auth.tokens";
 let memoryTokens: AuthTokens | null = null;
+const listeners = new Set<Listener>();
+
+// SecureStore is unavailable on web; the web build keeps the session in memory only,
+// which avoids persisting refresh tokens in localStorage.
+const secureStoreAvailable = Platform.OS !== "web";
+
+function emit() {
+  listeners.forEach((listener) => listener(memoryTokens));
+}
+
+export function subscribeTokens(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function peekTokens(): AuthTokens | null {
+  return memoryTokens;
+}
 
 export async function saveTokens(tokens: AuthTokens): Promise<void> {
   memoryTokens = tokens;
+  emit();
+  if (!secureStoreAvailable) {
+    return;
+  }
   try {
     await SecureStore.setItemAsync(TOKENS_KEY, JSON.stringify(tokens));
   } catch {
-    // Fallback keeps the session in memory when secure storage is unavailable.
+    // The in-memory session keeps working when secure storage fails.
   }
 }
 
-export async function getTokens(): Promise<AuthTokens | null> {
+export async function restoreTokens(): Promise<AuthTokens | null> {
+  if (!secureStoreAvailable) {
+    return memoryTokens;
+  }
   try {
-    const serializedTokens = await SecureStore.getItemAsync(TOKENS_KEY);
-    if (serializedTokens) {
-      const parsedTokens = JSON.parse(serializedTokens) as Partial<AuthTokens>;
-      if (parsedTokens.accessToken && typeof parsedTokens.refreshToken === "string") {
-        memoryTokens = {
-          accessToken: parsedTokens.accessToken,
-          refreshToken: parsedTokens.refreshToken
-        };
-        return memoryTokens;
+    const serialized = await SecureStore.getItemAsync(TOKENS_KEY);
+    if (serialized) {
+      const parsed = JSON.parse(serialized) as Partial<AuthTokens>;
+      if (typeof parsed.accessToken === "string" && typeof parsed.refreshToken === "string") {
+        memoryTokens = { accessToken: parsed.accessToken, refreshToken: parsed.refreshToken };
       }
     }
   } catch {
-    // Ignore and fallback to memory.
+    memoryTokens = null;
   }
   return memoryTokens;
 }
 
-export async function getAccessToken(): Promise<string | null> {
-  const tokens = await getTokens();
-  return tokens?.accessToken ?? null;
-}
-
 export async function clearTokens(): Promise<void> {
   memoryTokens = null;
+  emit();
+  if (!secureStoreAvailable) {
+    return;
+  }
   try {
     await SecureStore.deleteItemAsync(TOKENS_KEY);
   } catch {
-    // Ignore cleanup errors on unsupported platforms.
+    // Nothing else to clean up.
   }
-}
-
-// Backward-compatible helpers for older call sites that still expect token-only storage.
-export async function saveToken(token: string): Promise<void> {
-  await saveTokens({ accessToken: token, refreshToken: "" });
-}
-
-export async function getToken(): Promise<string | null> {
-  return getAccessToken();
-}
-
-export async function clearToken(): Promise<void> {
-  await clearTokens();
 }
