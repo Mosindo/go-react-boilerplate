@@ -26,3 +26,29 @@ func TestLoadParsesAllowedOrigins(t *testing.T) {
 		t.Fatalf("unexpected allowed origins: %#v", cfg.AllowedOrigins)
 	}
 }
+
+func TestLoadDefaultsToProduction(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://app:app@postgres:5432/app?sslmode=disable")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("APP_ENV", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.IsDevelopment() {
+		t.Fatal("expected production by default")
+	}
+	if cfg.Port != "8080" {
+		t.Fatalf("expected default port 8080, got %s", cfg.Port)
+	}
+}
+
+func TestLoadRejectsUnknownEnv(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://app:app@postgres:5432/app?sslmode=disable")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("APP_ENV", "staging")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected unknown APP_ENV to be rejected")
+	}
+}

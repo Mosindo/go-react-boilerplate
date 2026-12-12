@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"example.com/api/internal/platform/httpx"
 	"example.com/api/internal/platform/logger"
 	"github.com/gin-gonic/gin"
 )
@@ -19,166 +20,144 @@ func NewHandler(service *Service) *Handler {
 func (h *Handler) Register(c *gin.Context) {
 	var req RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.register.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.BadRequest(c, "a valid email and a password of at least 8 characters are required")
 		return
 	}
-
 	tokens, user, err := h.service.Register(c.Request.Context(), req.Email, req.Password, c.Request.UserAgent(), c.ClientIP())
 	if err != nil {
-		status := http.StatusInternalServerError
 		switch {
 		case errors.Is(err, ErrEmailExists):
-			status = http.StatusConflict
-			c.JSON(status, gin.H{"error": "email already exists"})
+			httpx.Error(c, http.StatusConflict, "email_taken", "an account already exists for this email")
+		case errors.Is(err, ErrWeakPassword), errors.Is(err, ErrInvalidEmail):
+			httpx.BadRequest(c, err.Error())
 		default:
-			c.JSON(status, gin.H{"error": "could not create user"})
+			httpx.Internal(c, "auth.register", err)
 		}
-		logger.LogHandlerError(c, "auth.register", status, err)
 		return
 	}
-
-	status := http.StatusCreated
-	c.Header("Cache-Control", "no-store")
-	c.JSON(status, AuthResponse{
-		Token:        tokens.AccessToken,
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		User: MeResponse{
-			ID:             user.ID,
-			Email:          user.Email,
-			OrganizationID: user.OrganizationID,
-			CreatedAt:      user.CreatedAt,
-		},
-	})
-	logger.LogHandlerEvent(c, "auth.register.success", status, map[string]string{"created_user_id": user.ID})
+	httpx.NoStore(c)
+	c.JSON(http.StatusCreated, AuthResponse{AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, User: toMeResponse(user)})
+	logger.LogHandlerEvent(c, "auth.register.success", http.StatusCreated, map[string]string{"created_user_id": user.ID})
 }
 
 func (h *Handler) Login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.login.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.BadRequest(c, "email and password are required")
 		return
 	}
-
 	tokens, user, err := h.service.Login(c.Request.Context(), req.Email, req.Password, c.Request.UserAgent(), c.ClientIP())
 	if err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrInvalidCredentials):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "invalid credentials"})
-		default:
-			c.JSON(status, gin.H{"error": "could not login"})
+		if errors.Is(err, ErrInvalidCredentials) {
+			httpx.Error(c, http.StatusUnauthorized, "invalid_credentials", "incorrect email or password")
+			return
 		}
-		logger.LogHandlerError(c, "auth.login", status, err)
+		httpx.Internal(c, "auth.login", err)
 		return
 	}
-
-	status := http.StatusOK
-	c.Header("Cache-Control", "no-store")
-	c.JSON(status, AuthResponse{
-		Token:        tokens.AccessToken,
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		User: MeResponse{
-			ID:             user.ID,
-			Email:          user.Email,
-			OrganizationID: user.OrganizationID,
-			CreatedAt:      user.CreatedAt,
-		},
-	})
-	logger.LogHandlerEvent(c, "auth.login.success", status, map[string]string{"authenticated_user_id": user.ID})
+	httpx.NoStore(c)
+	c.JSON(http.StatusOK, AuthResponse{AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, User: toMeResponse(user)})
 }
 
 func (h *Handler) Refresh(c *gin.Context) {
 	var req RefreshRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.refresh.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.BadRequest(c, "refresh token required")
 		return
 	}
-
 	tokens, user, err := h.service.Refresh(c.Request.Context(), req.RefreshToken, c.Request.UserAgent(), c.ClientIP())
 	if err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrInvalidRefreshToken):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "invalid refresh token"})
-		case errors.Is(err, ErrUserNotFound):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "user not found"})
-		default:
-			c.JSON(status, gin.H{"error": "could not refresh session"})
+		if errors.Is(err, ErrInvalidRefreshToken) || errors.Is(err, ErrUserNotFound) {
+			httpx.Error(c, http.StatusUnauthorized, "unauthorized", "your session has expired, please sign in again")
+			return
 		}
-		logger.LogHandlerError(c, "auth.refresh", status, err)
+		httpx.Internal(c, "auth.refresh", err)
 		return
 	}
-
-	status := http.StatusOK
-	c.Header("Cache-Control", "no-store")
-	c.JSON(status, AuthResponse{
-		Token:        tokens.AccessToken,
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		User: MeResponse{
-			ID:             user.ID,
-			Email:          user.Email,
-			OrganizationID: user.OrganizationID,
-			CreatedAt:      user.CreatedAt,
-		},
-	})
-	logger.LogHandlerEvent(c, "auth.refresh.success", status, map[string]string{"authenticated_user_id": user.ID})
+	httpx.NoStore(c)
+	c.JSON(http.StatusOK, AuthResponse{AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, User: toMeResponse(user)})
 }
 
 func (h *Handler) Logout(c *gin.Context) {
 	var req LogoutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.LogHandlerError(c, "auth.logout.bind", http.StatusBadRequest, err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		httpx.BadRequest(c, "refresh token required")
 		return
 	}
-
 	if err := h.service.Logout(c.Request.Context(), req.RefreshToken); err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrInvalidRefreshToken):
-			status = http.StatusBadRequest
-			c.JSON(status, gin.H{"error": "invalid refresh token"})
-		default:
-			c.JSON(status, gin.H{"error": "could not logout"})
-		}
-		logger.LogHandlerError(c, "auth.logout", status, err)
+		httpx.Internal(c, "auth.logout", err)
 		return
 	}
-
-	c.Header("Cache-Control", "no-store")
 	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) Me(c *gin.Context) {
-	userID := c.GetString("userID")
-	user, err := h.service.Me(c.Request.Context(), userID)
+	user, err := h.service.Me(c.Request.Context(), httpx.UserID(c))
 	if err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, ErrUserNotFound):
-			status = http.StatusUnauthorized
-			c.JSON(status, gin.H{"error": "user not found"})
-		default:
-			c.JSON(status, gin.H{"error": "could not fetch user"})
+		if errors.Is(err, ErrUserNotFound) {
+			httpx.Error(c, http.StatusUnauthorized, "unauthorized", "account not found")
+			return
 		}
-		logger.LogHandlerError(c, "auth.me", status, err)
+		httpx.Internal(c, "auth.me", err)
 		return
 	}
+	httpx.NoStore(c)
+	c.JSON(http.StatusOK, toMeResponse(user))
+}
 
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, MeResponse{
-		ID:             user.ID,
-		Email:          user.Email,
-		OrganizationID: user.OrganizationID,
-		CreatedAt:      user.CreatedAt,
-	})
+func (h *Handler) ForgotPassword(c *gin.Context) {
+	var req ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "email required")
+		return
+	}
+	code, err := h.service.ForgotPassword(c.Request.Context(), req.Email)
+	if err != nil {
+		httpx.Internal(c, "auth.forgot_password", err)
+		return
+	}
+	httpx.NoStore(c)
+	c.JSON(http.StatusAccepted, ForgotPasswordResponse{Status: "ok", DevResetCode: code})
+}
+
+func (h *Handler) ResetPassword(c *gin.Context) {
+	var req ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "email, code and a new password of at least 8 characters are required")
+		return
+	}
+	if err := h.service.ResetPassword(c.Request.Context(), req.Email, req.Code, req.Password); err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidResetCode):
+			httpx.Error(c, http.StatusBadRequest, "invalid_reset_code", "this code is invalid or has expired")
+		case errors.Is(err, ErrWeakPassword):
+			httpx.BadRequest(c, err.Error())
+		default:
+			httpx.Internal(c, "auth.reset_password", err)
+		}
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) DeleteAccount(c *gin.Context) {
+	var req DeleteAccountRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "password confirmation required")
+		return
+	}
+	userID := httpx.UserID(c)
+	if err := h.service.DeleteAccount(c.Request.Context(), userID, req.Password); err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidCredentials):
+			httpx.Error(c, http.StatusUnauthorized, "invalid_credentials", "incorrect password")
+		case errors.Is(err, ErrUserNotFound):
+			httpx.Error(c, http.StatusUnauthorized, "unauthorized", "account not found")
+		default:
+			httpx.Internal(c, "auth.delete_account", err)
+		}
+		return
+	}
+	logger.LogHandlerEvent(c, "auth.delete_account.success", http.StatusNoContent, map[string]string{"deleted_user_id": userID})
+	c.Status(http.StatusNoContent)
 }

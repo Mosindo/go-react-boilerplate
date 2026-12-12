@@ -1,59 +1,76 @@
 package chat
 
-import "time"
+import (
+	"time"
 
-type ChatMessagePreview struct {
-	Content   string
-	CreatedAt time.Time
+	"example.com/api/internal/features/photos"
+)
+
+const (
+	MaxMessageLen       = 2000
+	DefaultMessagePage  = 30
+	MaxMessagePage      = 100
+	DefaultMatchesPage  = 20
+	MaxMatchesPage      = 50
+	EventMessageCreated = "message.created"
+	EventMessagesRead   = "messages.read"
+	EventMatchCreated   = "match.created"
+	EventMatchRemoved   = "match.removed"
+	EventNotification   = "notification.created"
+)
+
+type MatchUser struct {
+	UserID    string        `json:"userId"`
+	FirstName string        `json:"firstName"`
+	Age       int           `json:"age"`
+	Photo     *photos.Photo `json:"photo"`
+	IsDemo    bool          `json:"isDemo"`
 }
 
-type ChatSummary struct {
-	UserID        string
-	UserEmail     string
-	UserCreatedAt time.Time
-	LastMessage   *ChatMessagePreview
+type Message struct {
+	ID           string    `json:"id"`
+	MatchID      string    `json:"matchId"`
+	SenderUserID string    `json:"senderUserId"`
+	Body         string    `json:"body"`
+	CreatedAt    time.Time `json:"createdAt"`
+	Read         bool      `json:"read"`
 }
 
-type ChatMessage struct {
-	ID              string
-	SenderUserID    string
-	RecipientUserID string
-	Content         string
-	CreatedAt       time.Time
+type MatchSummary struct {
+	ID          string    `json:"id"`
+	CreatedAt   time.Time `json:"createdAt"`
+	User        MatchUser `json:"user"`
+	LastMessage *Message  `json:"lastMessage"`
+	UnreadCount int       `json:"unreadCount"`
 }
 
-type UserResponse struct {
-	ID        string    `json:"id"`
-	Email     string    `json:"email"`
-	CreatedAt time.Time `json:"createdAt"`
+type MatchesResponse struct {
+	Matches []MatchSummary `json:"matches"`
 }
 
-type ChatMessagePreviewResponse struct {
-	Content   string    `json:"content"`
-	CreatedAt time.Time `json:"createdAt"`
-}
-
-type ChatSummaryResponse struct {
-	User        UserResponse                `json:"user"`
-	LastMessage *ChatMessagePreviewResponse `json:"lastMessage,omitempty"`
-}
-
-type ChatsResponse struct {
-	Chats []ChatSummaryResponse `json:"chats"`
+type MessagesResponse struct {
+	Messages []Message `json:"messages"`
+	HasMore  bool      `json:"hasMore"`
 }
 
 type SendMessageRequest struct {
-	Content string `json:"content" binding:"required,max=2000"`
+	Body string `json:"body" binding:"required"`
 }
 
-type ChatMessageResponse struct {
-	ID              string    `json:"id"`
-	SenderUserID    string    `json:"senderUserId"`
-	RecipientUserID string    `json:"recipientUserId"`
-	Content         string    `json:"content"`
-	CreatedAt       time.Time `json:"createdAt"`
+type ReadEvent struct {
+	MatchID      string    `json:"matchId"`
+	ReaderUserID string    `json:"readerUserId"`
+	ReadAt       time.Time `json:"readAt"`
 }
 
-type ChatMessagesResponse struct {
-	Messages []ChatMessageResponse `json:"messages"`
+// matchRow is the raw data used to build a MatchSummary.
+type matchRow struct {
+	ID          string
+	CreatedAt   time.Time
+	OtherID     string
+	FirstName   string
+	Birthdate   time.Time
+	IsDemo      bool
+	LastMessage *Message
+	UnreadCount int
 }
