@@ -1,173 +1,78 @@
-# go-react-saas Architecture
+# Lueur architecture
 
-This document explains how `go-react-saas` is organized so new developers and AI agents can quickly navigate the repository, understand responsibilities, and extend the system without breaking its boundaries.
+Lueur is a free dating app built as a monorepo:
 
-## 1. Monorepo Structure
+```text
+apps/mobile      Expo / React Native client (iOS, Android, web)
+services/api     Go API (Gin, pgx, PostgreSQL)
+docs/            API reference and architecture notes
+e2e/             Browser end-to-end test of the critical flow (web build)
+```
 
-The repository is organized into a small number of top-level directories:
-
-- `apps/`: frontend applications
-- `services/`: backend services
-- `infra/`: local infrastructure and container orchestration
-- `scripts/`: smoke tests, QA helpers, and local automation
-- `docs/`: architecture and contributor-facing documentation
-
-At the moment, the main applications are:
-- `apps/mobile`: React Native mobile client
-- `services/api`: Go API
-
-This layout keeps frontend, backend, infrastructure, and documentation concerns separated while still living in one repository.
-
-## 2. Backend Architecture
-
-The backend uses a feature-first architecture in Go with Gin.
+## Backend
 
 ```text
 services/api/
-├─ cmd/api/main.go
+├─ cmd/api/            composition root (config, DB, migrations, router, graceful shutdown)
+├─ cmd/seed/           development-only demo data
 └─ internal/
-   ├─ platform/
-   │  ├─ config/
-   │  ├─ db/
-   │  ├─ middleware/
-   │  ├─ logger/
-   │  └─ errors/
-   └─ features/
-      ├─ auth/
-      ├─ billing/
-      ├─ users/
-      ├─ files/
-      ├─ chat/
-      ├─ posts/
-      ├─ comments/
-      └─ notifications/
+   ├─ platform/        cross-cutting infrastructure
+   │  ├─ config/       environment variables
+   │  ├─ db/           pgxpool + tracked, advisory-locked SQL migrations
+   │  ├─ httpx/        error body, param parsing, auth context helpers
+   │  ├─ middleware/   JWT auth + session check, CORS, security headers, rate limiting, logging
+   │  ├─ realtime/     WebSocket hub, signed tickets, PostgreSQL LISTEN/NOTIFY fan-out
+   │  ├─ storage/      object storage interface (local disk implementation)
+   │  ├─ mailer/       SMTP or no-op mailer
+   │  ├─ geo/          location privacy rules (coarsening, distance buckets)
+   │  ├─ handlers/     /health
+   │  └─ logger/       structured logs with secret redaction
+   └─ features/        one vertical slice per domain
+      ├─ auth/          register, login, refresh rotation, logout, password reset, account deletion
+      ├─ profiles/      profile, preferences, privacy, location, interests, public profile view
+      ├─ photos/        upload pipeline, reorder/replace/delete, signed media URLs
+      ├─ discovery/     candidate selection (SQL) + ranking (Go) + swipes/matches
+      ├─ chat/          matches list, messages, read receipts, hide, unmatch
+      ├─ safety/        blocks and reports
+      └─ notifications/ in-app notifications (server-created only)
 ```
 
-`cmd/api/main.go` is the composition root. It wires the application together by loading configuration, opening the database, registering feature routes, and starting the HTTP server.
+Each feature keeps the same layering: `routes.go → handler.go → service.go →
+repository.go`, with types in `model.go`. Handlers only bind/validate HTTP
+input and map errors; business rules live in services; SQL lives only in
+repositories (no ORM). Features depend on each other only downward:
+`discovery → chat, profiles → photos`, and every feature can use
+`notifications` helpers to create notifications inside its own transaction.
 
-Each feature folder groups everything needed for that domain. Instead of scattering handlers, services, and repositories across separate global folders, the code stays close to the feature it belongs to.
+### Key decisions
 
-Current notable backend modules:
-- `auth`: registration, login, refresh, logout, `/me`, JWT access tokens, refresh-token sessions
-- `billing`: checkout and webhook handling for subscription lifecycle
-- `users`: tenant-scoped directory access
-- `chat`, `posts`, `comments`: tenant-scoped shared content flows
+| Topic | Decision |
+| --- | --- |
+| Free product | No billing code at all. Rate limits exist only as abuse protection, far above human usage. |
+| Sessions | 15-minute HS256 access tokens + rotating refresh tokens stored hashed. Every authenticated request checks that the session is still active, so logout, password reset and account deletion revoke access immediately. |
+| Matching | `swipes` has one row per (swiper, target), so likes cannot repeat and processed profiles never reappear. A match is created only when the reciprocal like exists, inside a transaction holding a per-pair advisory lock (two simultaneous likes produce exactly one match). `matches (user_low < user_high)` is unique per pair. |
+| Eligibility vs ranking | Hard rules (visibility, photo, blocks, mutual gender and age preferences, mutual distance) are enforced in SQL. Ordering is delegated to a `Ranker` interface (`ScoreRanker`: activity, shared interests, proximity, "liked you" boost, jitter), so the algorithm can evolve without touching eligibility. |
+| Location privacy | Coordinates are rounded to 2 decimals (~1 km) before storage, never returned by the API, and distances are shown in coarse buckets (1 km under 10 km, 5 km under 50 km, 10 km beyond). Users can hide their distance or clear their location. |
+| Photos | Content type is detected from bytes, dimensions are checked before decoding (decompression bombs), JPEG EXIF orientation is applied, images are resized to 1600 px and re-encoded as JPEG (strips EXIF/GPS and polyglot payloads). Files get random server-side keys. URLs are HMAC-signed and expire, so `<Image>` can load them without exposing bearer tokens or making photos public. |
+| Chat | A conversation is a match. Messages use keyset pagination; read receipts come from each member's `last_read_at`; "delete conversation" hides it locally (`hidden_at`) until a new message arrives; unmatching or blocking deletes the match and its messages for both users. |
+| Realtime | `POST /realtime/ticket` returns a 30 s single-use HMAC ticket, then the client opens `GET /realtime?ticket=…` (WebSocket). Events go through PostgreSQL `NOTIFY`, so several API instances can serve clients. Clients fall back to polling while disconnected. |
+| Moderation | Blocking is bidirectional for visibility and messaging. Reporting stores the report (kept even if accounts are deleted) and blocks automatically. |
+| Account deletion | Requires the password; deletes the user row (cascades to every personal table), removes photo files from storage, notifies former matches and closes WebSocket connections. |
+| Migrations | Embedded SQL files applied once each, tracked in `schema_migrations`, serialized with `pg_advisory_lock`. |
 
-Each backend feature follows the same structure:
-- `handler.go`: receives HTTP requests, validates input, and returns HTTP responses
-- `service.go`: contains business rules and orchestration
-- `repository.go`: contains explicit PostgreSQL queries and persistence logic
-- `model.go`: defines domain, request, and response models
-- `routes.go`: registers the feature's endpoints with Gin
+### Database
 
-This pattern improves maintainability because:
-- feature code is easier to find
-- boundaries are explicit
-- business logic stays out of handlers
-- SQL stays out of handlers and services
-- new modules can follow a predictable template
+Tables: `users`, `sessions`, `password_resets`, `profiles`, `preferences`,
+`photos`, `interests`, `user_interests`, `swipes`, `matches`,
+`conversation_members`, `messages`, `blocks`, `reports`, `notifications`.
+See `services/api/internal/platform/db/migrations/001_init.sql` for the
+constraints (age, gender and preference checks, unique pairs, cascades) and
+indexes (`users.email`, `messages (match_id, created_at)`,
+`notifications (user_id, created_at)`, discovery and swipe lookups…).
 
-## 3. Platform Layer
+## Mobile app
 
-The `platform` layer contains infrastructure shared by all backend features.
-
-- `config/`: loads runtime configuration from environment variables such as `DATABASE_URL`, `JWT_SECRET`, `PORT`, and optional Stripe billing keys
-- `db/`: initializes the PostgreSQL connection pool and runs embedded migrations
-- `middleware/`: contains reusable HTTP middleware such as auth checks, request metadata handling, and logging hooks
-- `logger/`: provides shared logging utilities so features do not each invent their own logging style
-- `errors/`: provides shared API error types and helpers for consistent error responses
-
-The purpose of this layer is to centralize technical infrastructure so feature modules stay focused on domain behavior.
-
-## 4. Database Design
-
-The API uses PostgreSQL with explicit SQL queries. There is no ORM.
-
-This is an intentional choice:
-- SQL stays visible and reviewable
-- query behavior is explicit
-- performance characteristics are easier to reason about
-- schema changes stay close to the database design
-
-The generic modules rely on core tables such as:
-- `users`: account records and identity data
-- `organizations`: tenant identity for multi-tenant SaaS isolation
-- `subscriptions`: billing state linked to organizations
-- `sessions`: refresh-token session persistence
-- `posts`: generic user-generated content
-- `comments`: responses attached to posts
-- `conversations`: chat threads
-- `messages`: individual chat messages
-- `notifications`: system or user-facing notifications
-- `files`: uploaded file metadata and ownership
-
-Related support tables such as `conversation_participants` and `votes` extend these core capabilities.
-
-Multi-tenant isolation is centered on `organizations`:
-- users belong to an `organization_id`
-- subscriptions belong to an `organization_id`
-- tenant-scoped repository queries limit shared content and chat access by organization
-
-## 5. Frontend Architecture
-
-The mobile frontend lives under `apps/mobile/src/`:
-
-```text
-apps/mobile/src/
-├─ api/
-├─ hooks/
-├─ components/
-├─ screens/
-├─ store/
-├─ theme/
-└─ utils/
-```
-
-Responsibilities:
-- `api/`: HTTP client functions and endpoint wrappers
-- `hooks/`: React Query-powered auth/session hooks
-- `components/`: reusable UI building blocks
-- `screens/`: route-level UI and screen orchestration
-- `store/`: access-token and refresh-token persistence
-- `theme/`: design tokens and shared styling primitives
-- `utils/`: shared helpers used across the app
-
-Screens should orchestrate the UI, while shared logic belongs in reusable modules such as API clients, helpers, components, and storage utilities. This keeps screens smaller and makes behavior easier to reuse across future clients.
-
-Session behavior is centralized:
-- auth state lives in hooks rather than screens
-- React Query owns current-user fetching and session restoration
-- screens consume hooks and API modules instead of issuing direct network requests
-
-## 6. Adding a New Feature
-
-New backend features should follow the same feature-first pattern:
-
-```text
-internal/features/example/
-├─ handler.go
-├─ service.go
-├─ repository.go
-├─ model.go
-└─ routes.go
-```
-
-Recommended process:
-
-1. Add or update the database migration if the feature needs persistence.
-2. Create a new folder under `internal/features/<feature>`.
-3. Define models in `model.go`.
-4. Implement database access in `repository.go`.
-5. Implement business logic in `service.go`.
-6. Expose HTTP handlers in `handler.go`.
-7. Register routes in `routes.go`.
-8. Wire the feature from `cmd/api/main.go`.
-
-When adding a feature, preserve the same architectural rules:
-- thin handlers
-- explicit services
-- SQL in repositories
-- reusable platform infrastructure
-- clear, predictable module boundaries
-
-This consistency is what makes `go-react-saas` scalable as more features are added.
+See `apps/mobile/README.md` for the client structure. In short: screens never
+call `fetch`; they use typed modules in `src/api/*` through a single client
+that injects the access token, refreshes it on 401 and normalises errors.
+Server state lives in React Query; realtime events update the query cache.

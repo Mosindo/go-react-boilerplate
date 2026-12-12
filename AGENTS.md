@@ -1,30 +1,24 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is `Lueur`, a free dating app (Expo client + Go API) built on the former
+`go-react-saas` boilerplate architecture.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+A 100% free dating app: no subscription, paywall, paid boost, artificial like limit or ads.
+Rate limits exist only as abuse protection.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
-
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
-- chat
+Core modules:
+- auth (accounts, sessions, password reset, account deletion)
+- profiles (profile, preferences, privacy, approximate location, interests)
+- photos
+- discovery (eligibility + ranking, likes/passes, matches)
+- chat (conversations per match, realtime)
+- safety (blocks, reports)
 - notifications
-- files
 
 ---
 
@@ -63,13 +57,14 @@ Target structure:
   - `middleware/`
   - `logger/`
   - `errors/`
+  - `httpx/`, `realtime/`, `storage/`, `mailer/`, `geo/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
 
 Each feature should contain:
@@ -130,12 +125,12 @@ Secrets:
 
 Required indexes:
 - `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
-- `conversation_participants (conversation_id, user_id)`
-- `messages (conversation_id, created_at)`
+- `messages (match_id, created_at)`
+- `conversation_members (match_id, user_id)` and `(user_id, match_id)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `swipes (swiper_id, target_id)` and likes by target
+- `matches (user_low, user_high)`
+- `photos (user_id, position)`
 
 ---
 
@@ -143,20 +138,22 @@ Required indexes:
 
 Before any backend delivery:
 
-- `gofmt ./...`
-- `go test ./...`
-- `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- `gofmt -l .` (must be empty) and `go vet ./...`
+- `go test ./...` with `DATABASE_URL_TEST` pointing at a disposable database
+- `go build ./cmd/api ./cmd/seed`
+- Frontend/API changes must also keep `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`
+  and `npm run build:web` healthy in `apps/mobile`
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/main_integration_test.go`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth (`/auth/*`, `/me`)
+- Profiles and photos (`/me/profile`, `/me/photos`, `/media/photos/:id`)
+- Discovery and matching (`/discovery`, `/discovery/swipes`)
+- Chat (`/matches`, `/matches/:matchId/messages`) and realtime (`/realtime`)
+- Safety (`/blocks`, `/reports`) and notifications (`/notifications`)
+- Browser critical flow: `e2e/critical-flow.mjs`
 
 ---
 
@@ -168,18 +165,18 @@ Mandatory rules to avoid recurring environment issues:
 - Use `EXPO_PUBLIC_API_URL=http://<LAN_IP>:<PORT_HOST_API>`.
 - Verify no local service is hijacking the API port before calling the app "ready":
   - `docker compose ps`
-  - `netstat -ano | findstr :<PORT_HOST_API>`
+  - `netstat -ano | findstr :<PORT_HOST_API>` (Windows) or `lsof -i :<PORT_HOST_API>` (macOS/Linux)
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
   - register
-  - login
-  - users load
-  - posts load
+  - onboarding (profile + photo)
+  - discovery loads
+  - like → match
   - chat send/read
   - notifications read flow
 
@@ -207,7 +204,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Introducing paid features, paywalls or artificial limits
+- Exposing exact user locations or unsigned photo URLs
 
 ---
 
