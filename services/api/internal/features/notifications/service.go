@@ -56,7 +56,15 @@ func (s *Service) MarkAllRead(ctx context.Context, userID string) error {
 
 // Notify stores an in-app notification and pushes it in realtime. Failures
 // are logged and never break the business action that triggered them.
+// Likes are collapsed: while a "like" notification is unread, new likes
+// refresh it instead of piling up.
 func (s *Service) Notify(ctx context.Context, userID, kind, title, body string, data map[string]string) {
+	if kind == TypeLikeReceived {
+		if n, ok, err := s.repo.Collapse(ctx, userID, kind); err == nil && ok {
+			s.publisher.Publish(userID, realtime.Event{Type: "notification.new", Data: n})
+			return
+		}
+	}
 	n, err := s.repo.Create(ctx, userID, kind, title, body, data)
 	if err != nil {
 		log.Printf(`{"event":"notification_create_failed","type":%q,"error":%q}`, kind, err.Error())

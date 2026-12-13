@@ -10,6 +10,10 @@ import (
 
 var errRepoUserNotFound = errors.New("safety: user not found")
 
+// AutoHideReportThreshold is the number of distinct open reports after which
+// a profile is automatically removed from discovery pending moderation.
+const AutoHideReportThreshold = 3
+
 type Repository interface {
 	Block(ctx context.Context, blockerID, blockedID string) (endedMatchID *string, err error)
 	Unblock(ctx context.Context, blockerID, blockedID string) error
@@ -119,6 +123,15 @@ func (r *PGRepository) Report(ctx context.Context, reporterID, reportedID, reaso
 		ON CONFLICT (reporter_id, reported_id) WHERE reporter_id IS NOT NULL AND reported_id IS NOT NULL
 		DO UPDATE SET reason = EXCLUDED.reason, details = EXCLUDED.details, status = 'open', created_at = NOW()
 	`, reporterID, reportedID, reason, details); err != nil {
+		return err
+	}
+	// Safety net: a profile reported by several distinct members is hidden
+	// from discovery until a moderator reviews it (see cmd/moderate).
+	if _, err := tx.Exec(ctx, `
+		UPDATE profiles SET is_visible = FALSE, updated_at = NOW()
+		WHERE user_id = $1 AND is_visible
+		  AND (SELECT count(DISTINCT reporter_id) FROM reports WHERE reported_id = $1 AND status = 'open') >= $2
+	`, reportedID, AutoHideReportThreshold); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

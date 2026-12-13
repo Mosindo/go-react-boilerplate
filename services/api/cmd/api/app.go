@@ -100,7 +100,7 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	messageLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(40, time.Minute), "message")
 
 	r.GET("/health", platformhandlers.NewHealthHandler(pool))
-	r.GET("/ws", hub.Handler())
+	r.GET("/ws", middleware.RateLimitByIP(middleware.NewRateLimiter(30, time.Minute), "ws"), hub.Handler())
 	auth.RegisterRoutes(r, auth.NewHandler(authService), requireUser, authLimit, resetLimit)
 	profiles.RegisterRoutes(r, profiles.NewHandler(profilesService), requireUser, writeLimit)
 	photos.RegisterRoutes(r, photos.NewHandler(photosService), requireUser, uploadLimit, writeLimit)

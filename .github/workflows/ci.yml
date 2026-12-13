@@ -40,7 +40,7 @@ jobs:
           DATABASE_URL_TEST: postgres://postgres:postgres@localhost:5432/app_test?sslmode=disable
         run: go test -race -count=1 ./...
       - name: Build
-        run: go build ./cmd/api && go build ./cmd/seed
+        run: go build ./cmd/api && go build ./cmd/seed && go build ./cmd/moderate
 
   mobile:
     runs-on: ubuntu-latest

@@ -1,30 +1,27 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Meetsme
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is `Meetsme`, a free dating application built on the former `go-react-saas` boilerplate.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+Meetsme is a 100% free dating app (decision of the founder):
+- no subscription, no paywall, no paid boost, no artificial like limits, no mandatory ads
+- "who liked me" is free for everyone
+- rate limits exist only to stop abuse, never as product quotas
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+Platform packages (`internal/platform`) stay domain-agnostic; dating rules live in features.
 
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
-- chat
+Feature modules:
+- auth (accounts, sessions, recovery, account deletion)
+- profiles (profile, preferences, interests, approximate location, privacy)
+- photos
+- discovery (feed, swipes, matches, likes received)
+- chat (match conversations, realtime)
+- safety (blocks, reports)
 - notifications
-- files
 
 ---
 
@@ -63,14 +60,17 @@ Target structure:
   - `middleware/`
   - `logger/`
   - `errors/`
+  - `httpx/`, `apperr/`, `storage/`, `media/`, `geo/`, `mailer/`, `realtime/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
+
+Other commands: `cmd/seed` (demo data, refuses production), `cmd/moderate` (reports).
 
 Each feature should contain:
 - `handler.go`
@@ -128,14 +128,17 @@ Secrets:
 - Prefer explicit pagination on list endpoints
 - Keep common API paths O(n) over page size
 
-Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
-- `conversation_participants (conversation_id, user_id)`
+Required indexes / constraints:
+- `users.email` (unique)
+- `swipes (swiper_id, target_id)` primary key, `swipes (target_id, created_at) WHERE like`
+- `matches (user_a_id, user_b_id)` unique with `user_a_id < user_b_id`
+- `conversation_participants (conversation_id, user_id)` and `(user_id, conversation_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)` unique
+- `blocks (blocker_id, blocked_id)` and `(blocked_id, blocker_id)`
+
+Migrations are append-only: never edit an applied file, add `NNN_name.sql`.
 
 ---
 
@@ -146,17 +149,22 @@ Before any backend delivery:
 - `gofmt ./...`
 - `go test ./...`
 - `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- Frontend/API changes must also keep `npm ci`, `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test` healthy in `apps/mobile`
+- Integration tests need `DATABASE_URL_TEST` (they are skipped without a database)
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/integration_test.go`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
+- Auth (`/auth/*`, `/me`), password recovery, account deletion
+- Profiles and privacy (`/me/profile`, `/me/preferences`, `/me/location`, `/profiles/:userId`)
+- Photos (`/me/photos`, `/media/photos/:photoId`)
+- Matching (`/discover`, `/swipes`, `/likes`, `/matches/:matchId`), including concurrent mutual likes
+- Chat (`/conversations`, `/conversations/:id/messages`) and its permissions, realtime (`/ws`)
+- Safety (`/blocks`, `/reports`)
 - Notifications (`/notifications`)
+
+End-to-end: `npm run e2e:api` and `npm run e2e:web` in `apps/mobile` against a running API.
 
 ---
 
@@ -171,15 +179,15 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
-  - register
+  - register and onboarding (profile, photo)
   - login
-  - users load
-  - posts load
+  - discover loads
+  - like / mutual like produces a match
   - chat send/read
   - notifications read flow
 
@@ -207,7 +215,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Putting dating-specific logic into `internal/platform` packages
+- Adding paid features, paywalls or artificial usage limits
 
 ---
 

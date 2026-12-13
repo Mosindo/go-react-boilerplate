@@ -215,6 +215,24 @@ async function main() {
     await ana.getByText("C'est un match !").first().waitFor();
     await shot(ana, "ana-08-notifications");
 
+    step("Leo deletes his account from the app");
+    await leo.getByTestId("chat-back").click();
+    await leo.getByTestId("tab-me").click();
+    await leo.getByTestId("me-delete").click();
+    await leo.getByTestId("delete-password").fill(PASSWORD);
+    await leo.getByTestId("delete-confirm").click();
+    await leo.getByTestId("dialog-ok").click();
+    await leo.getByTestId("welcome-screen").waitFor();
+
+    step("Ana's conversation disappears in realtime, then she signs out");
+    await ana.getByTestId("topbar-back").click();
+    await ana.getByTestId("tab-messages").click();
+    await ana.getByText("Aucun match pour l'instant").waitFor({ timeout: 10000 });
+    await ana.getByTestId("tab-me").click();
+    await ana.getByTestId("me-logout").click();
+    await ana.getByTestId("dialog-ok").click();
+    await ana.getByTestId("welcome-screen").waitFor();
+
     console.log("[e2e-web] OK");
   } catch (error) {
     await shot(ana, "failure-ana").catch(() => undefined);

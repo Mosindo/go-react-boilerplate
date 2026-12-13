@@ -17,6 +17,7 @@ type Repository interface {
 	MarkRead(ctx context.Context, userID, id string) error
 	MarkAllRead(ctx context.Context, userID string) error
 	Create(ctx context.Context, userID, kind, title, body string, data map[string]string) (Notification, error)
+	Collapse(ctx context.Context, userID, kind string) (Notification, bool, error)
 }
 
 type PGRepository struct {
@@ -90,4 +91,24 @@ func (r *PGRepository) Create(ctx context.Context, userID, kind, title, body str
 		INSERT INTO notifications (user_id, type, title, body, data)
 		VALUES ($1, $2, $3, $4, $5)
 		RETURNING `+columns, userID, kind, title, body, data))
+}
+
+// Collapse refreshes the most recent unread notification of the same kind
+// instead of creating a new one (used for likes, which can be numerous).
+func (r *PGRepository) Collapse(ctx context.Context, userID, kind string) (Notification, bool, error) {
+	n, err := scan(r.db.QueryRow(ctx, `
+		UPDATE notifications SET created_at = NOW()
+		WHERE id = (
+			SELECT id FROM notifications
+			WHERE user_id = $1 AND type = $2 AND is_read = FALSE
+			ORDER BY created_at DESC LIMIT 1
+		)
+		RETURNING `+columns, userID, kind))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Notification{}, false, nil
+	}
+	if err != nil {
+		return Notification{}, false, err
+	}
+	return n, true, nil
 }

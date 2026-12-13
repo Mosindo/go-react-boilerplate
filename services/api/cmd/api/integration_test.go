@@ -528,6 +528,11 @@ func TestMatchingAndChat(t *testing.T) {
 		t.Fatalf("bob should see alice's like: %s", likes.Body)
 	}
 	events.waitFor(t, "notification.new")
+	var likeNotifs int
+	e.pool.QueryRow(context.Background(), `SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'like.received'`, bob.ID).Scan(&likeNotifs)
+	if likeNotifs != 1 {
+		t.Fatalf("expected one like notification, got %d", likeNotifs)
+	}
 
 	res := e.swipe(bob, alice.ID, "like")
 	if !res.Matched || res.Match == nil || res.Match.ConversationID == "" || res.Match.Profile.UserID != alice.ID {
@@ -745,6 +750,21 @@ func TestBlockAndReport(t *testing.T) {
 		t.Fatal("reported users are blocked both ways in discovery")
 	}
 	e.expect(e.do("POST", "/swipes", fred.Access, map[string]string{"targetUserId": dana.ID, "action": "like"}), 404, "like blocked user")
+
+	// Three distinct reporters hide the profile from discovery automatically.
+	viewer := e.register("viewer")
+	e.onboard(viewer, "Vera", "woman", []string{"man"}, nil)
+	if !hasCard(e.feed(viewer), fred.ID) {
+		t.Fatal("fred should be discoverable before reports")
+	}
+	for i := 0; i < 2; i++ {
+		reporter := e.register(fmt.Sprintf("reporter%d", i))
+		e.onboard(reporter, "Rita", "woman", []string{"man"}, nil)
+		e.expect(e.do("POST", "/reports", reporter.Access, map[string]string{"userId": fred.ID, "reason": "harassment"}), 201, "report")
+	}
+	if hasCard(e.feed(viewer), fred.ID) {
+		t.Fatal("a profile reported by 3 members must be hidden pending review")
+	}
 }
 
 func TestDeleteAccountRemovesData(t *testing.T) {
@@ -857,4 +877,30 @@ func (s *eventStream) waitFor(t *testing.T, eventType string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for realtime event %q", eventType)
+}
+
+func TestLikeNotificationsAreCollapsed(t *testing.T) {
+	e := setup(t)
+	target := e.register("popular")
+	e.onboard(target, "Paul", "man", []string{"woman"}, nil)
+	for i := 0; i < 3; i++ {
+		fan := e.register(fmt.Sprintf("fan%d", i))
+		e.onboard(fan, "Fanny", "woman", []string{"man"}, nil)
+		e.swipe(fan, target.ID, "like")
+	}
+	var total, unread int
+	e.pool.QueryRow(context.Background(), `
+		SELECT count(*), count(*) FILTER (WHERE NOT is_read) FROM notifications WHERE user_id = $1 AND type = 'like.received'
+	`, target.ID).Scan(&total, &unread)
+	if total != 1 || unread != 1 {
+		t.Fatalf("expected a single collapsed like notification, got total=%d unread=%d", total, unread)
+	}
+	likes := e.do("GET", "/likes", target.Access, nil)
+	var body struct {
+		Profiles []card `json:"profiles"`
+	}
+	likes.json(t, &body)
+	if len(body.Profiles) != 3 {
+		t.Fatalf("all 3 likes must still be listed, got %d", len(body.Profiles))
+	}
 }
