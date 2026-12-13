@@ -53,3 +53,7 @@ docker-data/
 # Mobile e2e runtime artifacts
 apps/mobile/.e2e/
 
+
+# Web E2E screenshots and local uploads
+apps/mobile/e2e/web/screenshots/
+services/api/data/

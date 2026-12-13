@@ -1,0 +1,233 @@
+// UI end-to-end test of the critical flow on the web build, with two users
+// in two isolated browsers:
+//   register -> onboarding (profile, photo, interests, location) -> discover
+//   -> like -> mutual like -> match -> realtime chat -> read receipt.
+//
+// Prerequisites: API running (API_URL, default http://localhost:18080) with
+// ALLOWED_ORIGINS including the web origin, and `npm run build:web` done with
+// EXPO_PUBLIC_API_URL pointing to the API.
+// Usage: npm run e2e:web   (HEADED=1 to watch, SCREENSHOTS=dir to capture)
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const { chromium } = require("playwright");
+const { makePng } = require("../../scripts/testImage");
+
+const API = (process.env.API_URL || "http://localhost:18080").replace(/\/+$/, "");
+const PORT = Number(process.env.WEB_PORT || 8081);
+const DIST = path.resolve(__dirname, "../../dist");
+const SHOTS = process.env.SCREENSHOTS || "";
+const PASSWORD = "Password123";
+
+function serveDist() {
+  const types = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".ttf": "font/ttf",
+    ".png": "image/png",
+    ".json": "application/json",
+    ".ico": "image/x-icon"
+  };
+  const server = http.createServer((req, res) => {
+    const urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
+    let file = path.join(DIST, urlPath);
+    if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      file = path.join(DIST, "index.html");
+    }
+    res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream" });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(PORT, () => resolve(server)));
+}
+
+async function shot(page, name) {
+  if (!SHOTS) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+}
+
+function step(label) {
+  console.log(`  • ${label}`);
+}
+
+async function register(page, prefix) {
+  const email = `${prefix}_${Date.now()}@web.meetsme.test`;
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.getByTestId("welcome-register").click();
+  await page.getByTestId("register-email").fill(email);
+  await page.getByTestId("register-password").fill(PASSWORD);
+  await page.getByTestId("register-adult").click();
+  await page.getByTestId("register-submit").click();
+  await page.getByTestId("onboarding-firstname").waitFor();
+  return email;
+}
+
+async function onboard(page, { name, gender, interestedIn, prefix }) {
+  step(`${name}: onboarding`);
+  await page.getByTestId("onboarding-firstname").fill(name);
+  await page.getByTestId("onboarding-day").fill("14");
+  await page.getByTestId("onboarding-month").fill("03");
+  await page.getByTestId("onboarding-year").fill("1994");
+  await shot(page, `${prefix}-01-identity`);
+  await page.getByTestId("onboarding-next").click();
+
+  await page.getByTestId(`gender-${gender}`).click();
+  // Choosing a gender pre-fills "interested in"; wait for that render first.
+  await page.locator('[data-testid^="interested-"][aria-checked="true"]').first().waitFor();
+  for (const g of ["woman", "man", "nonbinary"]) {
+    const chip = page.getByTestId(`interested-${g}`);
+    const checked = (await chip.getAttribute("aria-checked")) === "true";
+    if (checked !== interestedIn.includes(g)) await chip.click();
+  }
+  await page.getByTestId("goal-serious").click();
+  await page.getByTestId("onboarding-next").click();
+
+  step(`${name}: photo upload`);
+  await page.getByTestId("photo-add-0").waitFor();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTestId("photo-add-0").click();
+  await (await chooser).setFiles({ name: "me.png", mimeType: "image/png", buffer: makePng(480, 600, gender === "woman" ? 200 : 60) });
+  await page.getByTestId("photo-slot-0").waitFor({ timeout: 20000 });
+  await shot(page, `${prefix}-02-photos`);
+  await page.getByTestId("onboarding-next").click();
+
+  await page.getByTestId("interest-travel").click();
+  await page.getByTestId("interest-music").click();
+  await page.getByTestId("onboarding-bio").fill(`Bonjour, je suis ${name} !`);
+  await page.getByTestId("onboarding-next").click();
+
+  step(`${name}: approximate location`);
+  await page.getByTestId("onboarding-location").click();
+  await page.getByText("Position enregistrée ✓").waitFor();
+  await shot(page, `${prefix}-03-location`);
+  await page.getByTestId("onboarding-next").click();
+  await page.getByTestId("discover-screen").waitFor();
+}
+
+// Test accounts are always deleted through the public API, even on failure.
+async function deleteAccounts(emails) {
+  for (const email of emails) {
+    try {
+      const login = await fetch(`${API}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: PASSWORD })
+      });
+      if (!login.ok) continue;
+      const { accessToken } = await login.json();
+      await fetch(`${API}/me`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ password: PASSWORD })
+      });
+    } catch {
+      // best effort
+    }
+  }
+}
+
+async function main() {
+  if (!fs.existsSync(path.join(DIST, "index.html"))) {
+    throw new Error("dist/ not found: run `EXPO_PUBLIC_API_URL=... npm run build:web` first");
+  }
+  const health = await fetch(`${API}/health`).catch(() => null);
+  if (!health || !health.ok) throw new Error(`API not reachable at ${API}`);
+
+  const server = await serveDist();
+  const browser = await chromium.launch({ headless: !process.env.HEADED });
+  // Both users share a random isolated spot (Southern Ocean) so that other
+  // accounts in the database never interfere with the run.
+  const geo = { latitude: -60 - Math.random() * 5, longitude: -100 - Math.random() * 40 };
+  const contextOptions = { viewport: { width: 420, height: 860 }, geolocation: geo, permissions: ["geolocation"], locale: "fr-FR" };
+  const ctxA = await browser.newContext(contextOptions);
+  const ctxB = await browser.newContext(contextOptions);
+  const ana = await ctxA.newPage();
+  const leo = await ctxB.newPage();
+  for (const [p, n] of [
+    [ana, "ana"],
+    [leo, "leo"]
+  ]) {
+    p.on("pageerror", (e) => console.error(`[${n} pageerror]`, e.message));
+  }
+
+  const emails = [];
+  try {
+    console.log("[e2e-web] critical flow");
+    step("register both users");
+    emails.push(await register(ana, "ana"));
+    emails.push(await register(leo, "leo"));
+
+    await onboard(ana, { name: "Ana", gender: "woman", interestedIn: ["man"], prefix: "ana" });
+    await onboard(leo, { name: "Leo", gender: "man", interestedIn: ["woman"], prefix: "leo" });
+
+    step("Ana discovers Leo and likes him");
+    // Ana finished onboarding before Leo existed: refresh her empty deck.
+    await ana.getByTestId("discover-empty").waitFor();
+    await shot(ana, "ana-03b-empty-deck");
+    await ana.getByRole("button", { name: "Actualiser" }).click();
+    await ana.getByTestId("discover-card").waitFor();
+    await ana.getByLabel(/^Leo, \d+ ans$/).waitFor();
+    await shot(ana, "ana-04-discover");
+    await ana.getByTestId("discover-like").click();
+
+    step("Leo sees the like in the Likes tab");
+    await leo.getByTestId("tab-likes").click();
+    await leo.getByLabel(/^Ana, \d+ ans, vous a liké$/).waitFor();
+    await shot(leo, "leo-04-likes");
+
+    step("Leo likes back from Ana's profile -> match");
+    await leo.getByLabel(/^Ana, \d+ ans, vous a liké$/).click();
+    await leo.getByTestId("profile-detail").waitFor();
+    await leo.getByTestId("detail-like").click();
+    await leo.getByTestId("match-modal").waitFor();
+    await shot(leo, "leo-05-match");
+
+    step("Ana receives the match in realtime");
+    await ana.getByTestId("match-modal").waitFor({ timeout: 10000 });
+    await ana.getByTestId("match-continue").click();
+
+    step("Leo opens the chat and sends a message");
+    await leo.getByTestId("match-chat").click();
+    await leo.getByTestId("chat-input").fill("Salut Ana, on partage la musique et les voyages !");
+    await leo.getByTestId("chat-send").click();
+    await leo.getByText("Salut Ana, on partage la musique et les voyages !").waitFor();
+
+    step("Ana gets the message in realtime and answers");
+    await ana.getByTestId("tab-messages").click();
+    await ana.getByText("Salut Ana, on partage la musique et les voyages !").waitFor({ timeout: 10000 });
+    await shot(ana, "ana-06-conversations");
+    await ana.getByText("Salut Ana, on partage la musique et les voyages !").click();
+    await ana.getByTestId("chat-screen").waitFor();
+    await ana.getByTestId("chat-input").fill("Avec plaisir 😊 Tu écoutes quoi en ce moment ?");
+    await ana.getByTestId("chat-send").click();
+
+    step("Leo receives the answer and sees the read receipt");
+    await leo.getByText("Avec plaisir 😊 Tu écoutes quoi en ce moment ?").waitFor({ timeout: 10000 });
+    await ana.getByTestId("message-receipt").filter({ hasText: "Lu" }).waitFor({ timeout: 10000 });
+    await shot(leo, "leo-06-chat");
+    await shot(ana, "ana-07-chat");
+
+    step("notifications screen lists the match");
+    await ana.getByTestId("chat-back").click();
+    await ana.getByTestId("tab-discover").click();
+    await ana.getByTestId("open-notifications").click();
+    await ana.getByText("C'est un match !").first().waitFor();
+    await shot(ana, "ana-08-notifications");
+
+    console.log("[e2e-web] OK");
+  } catch (error) {
+    await shot(ana, "failure-ana").catch(() => undefined);
+    await shot(leo, "failure-leo").catch(() => undefined);
+    throw error;
+  } finally {
+    await browser.close();
+    server.close();
+    await deleteAccounts(emails);
+  }
+}
+
+main().catch((error) => {
+  console.error(`[e2e-web] FAILED: ${error.message}`);
+  process.exit(1);
+});

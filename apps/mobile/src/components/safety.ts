@@ -1,0 +1,76 @@
+import { errorMessage } from "../api/client";
+import { discoveryApi, safetyApi } from "../api/endpoints";
+import type { ReportReason } from "../api/types";
+import { keys, queryClient } from "../hooks/queryClient";
+import { confirm, openDialog, showToast } from "../ui";
+import { reportReasonLabels } from "../utils/format";
+
+type Target = { userId: string; firstName: string; matchId?: string | null };
+
+function refreshAfterSafetyAction() {
+  void queryClient.invalidateQueries({ queryKey: keys.conversations });
+  void queryClient.invalidateQueries({ queryKey: keys.likes });
+  void queryClient.invalidateQueries({ queryKey: keys.blocks });
+}
+
+/**
+ * Opens the safety menu for a member. Resolves to true when the member is no
+ * longer reachable (unmatched, blocked or reported) so the caller can leave
+ * the screen.
+ */
+export async function openSafetyMenu(target: Target): Promise<boolean> {
+  const choice = await openDialog(target.firstName, "Que souhaitez-vous faire ?", [
+    ...(target.matchId ? [{ label: "Annuler le match", value: "unmatch" }] : []),
+    { label: `Bloquer ${target.firstName}`, value: "block" },
+    { label: `Signaler ${target.firstName}`, value: "report", variant: "danger" as const },
+    { label: "Annuler", value: "cancel", variant: "ghost" as const }
+  ]);
+
+  try {
+    if (choice === "unmatch" && target.matchId) {
+      if (!(await confirm("Annuler le match ?", "La conversation sera fermée pour vous deux.", "Annuler le match", true))) {
+        return false;
+      }
+      await discoveryApi.unmatch(target.matchId);
+      showToast("Match annulé.");
+      refreshAfterSafetyAction();
+      return true;
+    }
+    if (choice === "block") {
+      if (
+        !(await confirm(
+          `Bloquer ${target.firstName} ?`,
+          "Vous ne vous verrez plus et ne pourrez plus vous écrire. Cette personne n'est pas prévenue.",
+          "Bloquer",
+          true
+        ))
+      ) {
+        return false;
+      }
+      await safetyApi.block(target.userId);
+      showToast(`${target.firstName} est bloqué·e.`, "success");
+      refreshAfterSafetyAction();
+      return true;
+    }
+    if (choice === "report") {
+      const reason = await openDialog(
+        "Pourquoi signalez-vous ce profil ?",
+        "Votre signalement est confidentiel. La personne sera aussi bloquée.",
+        [
+          ...(Object.keys(reportReasonLabels) as ReportReason[]).map((r) => ({ label: reportReasonLabels[r], value: r })),
+          { label: "Annuler", value: "cancel", variant: "ghost" as const }
+        ]
+      );
+      if (!reason || reason === "cancel") {
+        return false;
+      }
+      await safetyApi.report(target.userId, reason as ReportReason, "");
+      showToast("Merci, votre signalement a été envoyé.", "success");
+      refreshAfterSafetyAction();
+      return true;
+    }
+  } catch (e) {
+    showToast(errorMessage(e), "error");
+  }
+  return false;
+}

@@ -1,48 +1,60 @@
+# Native UI smoke flow (Android emulator / iOS simulator) using Maestro.
+# Prerequisites: API running, `go run ./cmd/seed` executed, app installed
+# with EXPO_PUBLIC_API_URL pointing to the API.
+#   maestro test -e APP_ID=host.exp.exponent \
+#     -e TEST_EMAIL=demo1@demo.meetsme.invalid -e TEST_PASSWORD=DemoPassword1 \
+#     e2e/maestro/critical-flow.yaml
 appId: ${APP_ID}
-name: go-react-saas Critical Flow
+name: Meetsme critical flow
 ---
 - launchApp:
     clearState: true
-
-- assertVisible: Login
+- assertVisible:
+    id: welcome-screen
 - tapOn:
-    id: auth-email-input
+    id: welcome-login
+- tapOn:
+    id: login-email
 - inputText: ${TEST_EMAIL}
 - tapOn:
-    id: auth-password-input
+    id: login-password
 - inputText: ${TEST_PASSWORD}
 - tapOn:
-    id: auth-submit-button
-
+    id: login-submit
 - assertVisible:
-    id: home-screen
-
+    id: discover-screen
+# Like the first profile, pass the next one.
+- extendedWaitUntil:
+    visible:
+      id: discover-card
+    timeout: 15000
 - tapOn:
-    id: home-post-title-input
-- inputText: Maestro go-react-saas post
+    id: discover-like
 - tapOn:
-    id: home-post-body-input
-- inputText: Validating the generic home feed from the UI flow.
+    id: discover-pass
 - tapOn:
-    id: home-post-submit-button
-- assertVisible: Maestro go-react-saas post
-
-- tapOn: Chat
+    id: tab-likes
 - assertVisible:
-    id: chat-screen
-- tapOn: ${CONTACT_EMAIL}
+    id: likes-screen
 - tapOn:
-    id: chat-message-input
-- inputText: maestro ui ping
+    id: tab-messages
+- assertVisible:
+    id: conversations-screen
 - tapOn:
-    id: chat-send-button
-- assertVisible: maestro ui ping
-
-- tapOn: Notifications
+    id: tab-discover
+- tapOn:
+    id: open-notifications
 - assertVisible:
     id: notifications-screen
-- assertVisible: ${NOTIFICATION_TITLE}
-
-- tapOn: Profile
+- tapOn:
+    id: topbar-back
+- tapOn:
+    id: tab-me
 - assertVisible:
-    id: profile-screen
+    id: me-screen
+- tapOn:
+    id: me-logout
+- tapOn:
+    id: dialog-ok
+- assertVisible:
+    id: welcome-screen

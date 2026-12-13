@@ -1,0 +1,158 @@
+import { Ionicons } from "@expo/vector-icons";
+import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
+import { DarkTheme, DefaultTheme, NavigationContainer, type Theme as NavTheme } from "@react-navigation/native";
+import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import React, { useMemo } from "react";
+import { Platform } from "react-native";
+import { MatchModal } from "../components/MatchModal";
+import { showMatch } from "../components/matchStore";
+import { useAuth } from "../hooks/useAuth";
+import { useLikes, useUnreadMessages } from "../hooks/queries";
+import { useRealtimeSync } from "../hooks/useRealtimeSync";
+import ForgotPasswordScreen from "../screens/auth/ForgotPasswordScreen";
+import LoginScreen from "../screens/auth/LoginScreen";
+import RegisterScreen from "../screens/auth/RegisterScreen";
+import WelcomeScreen from "../screens/auth/WelcomeScreen";
+import ChatScreen from "../screens/chat/ChatScreen";
+import ConversationsScreen from "../screens/chat/ConversationsScreen";
+import DiscoverScreen from "../screens/discover/DiscoverScreen";
+import ProfileDetailScreen from "../screens/discover/ProfileDetailScreen";
+import LikesScreen from "../screens/likes/LikesScreen";
+import BlockedUsersScreen from "../screens/me/BlockedUsersScreen";
+import DeleteAccountScreen from "../screens/me/DeleteAccountScreen";
+import EditProfileScreen from "../screens/me/EditProfileScreen";
+import InterestsScreen from "../screens/me/InterestsScreen";
+import MeScreen from "../screens/me/MeScreen";
+import PhotosScreen from "../screens/me/PhotosScreen";
+import PreferencesScreen from "../screens/me/PreferencesScreen";
+import PrivacyScreen from "../screens/me/PrivacyScreen";
+import NotificationsScreen from "../screens/notifications/NotificationsScreen";
+import OnboardingScreen from "../screens/onboarding/OnboardingScreen";
+import { useTheme } from "../theme";
+import { LoadingState, Screen } from "../ui";
+import type { AuthStackParamList, MainStackParamList, TabParamList } from "./types";
+
+const AuthStack = createNativeStackNavigator<AuthStackParamList>();
+const MainStack = createNativeStackNavigator<MainStackParamList>();
+const OnboardingStack = createNativeStackNavigator();
+const Tabs = createBottomTabNavigator<TabParamList>();
+
+const tabIcons: Record<keyof TabParamList, [keyof typeof Ionicons.glyphMap, keyof typeof Ionicons.glyphMap]> = {
+  Discover: ["compass", "compass-outline"],
+  Likes: ["heart", "heart-outline"],
+  Messages: ["chatbubbles", "chatbubbles-outline"],
+  MeTab: ["person-circle", "person-circle-outline"]
+};
+
+function MainTabs() {
+  const { colors } = useTheme();
+  const unreadMessages = useUnreadMessages();
+  const likes = useLikes();
+  const likesCount = likes.data?.pages[0]?.items.length ?? 0;
+
+  return (
+    <Tabs.Navigator
+      screenOptions={({ route }) => ({
+        headerShown: false,
+        tabBarActiveTintColor: colors.primary,
+        tabBarInactiveTintColor: colors.textSubtle,
+        tabBarStyle: [
+          { backgroundColor: colors.surface, borderTopColor: colors.border },
+          Platform.OS === "web" ? { height: 62, paddingTop: 6, paddingBottom: 8 } : null
+        ],
+        tabBarLabelStyle: { fontWeight: "600", fontSize: 11 },
+        tabBarBadgeStyle: { backgroundColor: colors.primary, color: colors.onPrimary, fontSize: 11 },
+        tabBarIcon: ({ focused, color, size }) => <Ionicons name={tabIcons[route.name][focused ? 0 : 1]} size={size} color={color} />
+      })}
+    >
+      <Tabs.Screen name="Discover" component={DiscoverScreen} options={{ title: "Découvrir", tabBarButtonTestID: "tab-discover" }} />
+      <Tabs.Screen
+        name="Likes"
+        component={LikesScreen}
+        options={{
+          title: "Likes",
+          tabBarBadge: likesCount > 0 ? (likesCount > 9 ? "9+" : likesCount) : undefined,
+          tabBarButtonTestID: "tab-likes"
+        }}
+      />
+      <Tabs.Screen
+        name="Messages"
+        component={ConversationsScreen}
+        options={{ title: "Messages", tabBarBadge: unreadMessages > 0 ? unreadMessages : undefined, tabBarButtonTestID: "tab-messages" }}
+      />
+      <Tabs.Screen name="MeTab" component={MeScreen} options={{ title: "Moi", tabBarButtonTestID: "tab-me" }} />
+    </Tabs.Navigator>
+  );
+}
+
+function SignedInApp() {
+  const { me } = useAuth();
+  useRealtimeSync(me?.id ?? null, showMatch);
+
+  return (
+    <>
+      <MainStack.Navigator screenOptions={{ headerShown: false }}>
+        <MainStack.Screen name="Tabs" component={MainTabs} />
+        <MainStack.Screen name="ProfileDetail" component={ProfileDetailScreen} options={{ presentation: "modal" }} />
+        <MainStack.Screen name="Chat" component={ChatScreen} />
+        <MainStack.Screen name="Notifications" component={NotificationsScreen} />
+        <MainStack.Screen name="EditProfile" component={EditProfileScreen} />
+        <MainStack.Screen name="Photos" component={PhotosScreen} />
+        <MainStack.Screen name="Interests" component={InterestsScreen} />
+        <MainStack.Screen name="Preferences" component={PreferencesScreen} />
+        <MainStack.Screen name="Privacy" component={PrivacyScreen} />
+        <MainStack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
+        <MainStack.Screen name="DeleteAccount" component={DeleteAccountScreen} />
+      </MainStack.Navigator>
+      <MatchModal />
+    </>
+  );
+}
+
+export function RootNavigator() {
+  const { status, me } = useAuth();
+  const theme = useTheme();
+
+  const navTheme = useMemo<NavTheme>(() => {
+    const base = theme.dark ? DarkTheme : DefaultTheme;
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        background: theme.colors.background,
+        card: theme.colors.surface,
+        border: theme.colors.border,
+        primary: theme.colors.primary,
+        text: theme.colors.text,
+        notification: theme.colors.primary
+      }
+    };
+  }, [theme]);
+
+  if (status === "booting") {
+    return (
+      <Screen>
+        <LoadingState />
+      </Screen>
+    );
+  }
+
+  return (
+    <NavigationContainer theme={navTheme} documentTitle={{ formatter: () => "Meetsme" }}>
+      {status === "signedOut" ? (
+        <AuthStack.Navigator screenOptions={{ headerShown: false }}>
+          <AuthStack.Screen name="Welcome" component={WelcomeScreen} />
+          <AuthStack.Screen name="Login" component={LoginScreen} />
+          <AuthStack.Screen name="Register" component={RegisterScreen} />
+          <AuthStack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
+        </AuthStack.Navigator>
+      ) : !me?.profileComplete ? (
+        <OnboardingStack.Navigator screenOptions={{ headerShown: false }}>
+          <OnboardingStack.Screen name="Onboarding" component={OnboardingScreen} />
+        </OnboardingStack.Navigator>
+      ) : (
+        <SignedInApp />
+      )}
+    </NavigationContainer>
+  );
+}
