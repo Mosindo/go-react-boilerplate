@@ -1,0 +1,125 @@
+package safety
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var errRepoUserNotFound = errors.New("safety: user not found")
+
+type Repository interface {
+	Block(ctx context.Context, blockerID, blockedID string) (endedMatchID *string, err error)
+	Unblock(ctx context.Context, blockerID, blockedID string) error
+	ListBlocks(ctx context.Context, blockerID string) ([]blockedRow, error)
+	Report(ctx context.Context, reporterID, reportedID, reason, details string) error
+}
+
+type PGRepository struct {
+	db *pgxpool.Pool
+}
+
+func NewPGRepository(db *pgxpool.Pool) *PGRepository {
+	return &PGRepository{db: db}
+}
+
+// Block records the block and ends any active match between the two users
+// in the same transaction.
+func (r *PGRepository) Block(ctx context.Context, blockerID, blockedID string) (*string, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if err := blockTx(ctx, tx, blockerID, blockedID); err != nil {
+		return nil, err
+	}
+	matchID, err := endMatchTx(ctx, tx, blockerID, blockedID)
+	if err != nil {
+		return nil, err
+	}
+	return matchID, tx.Commit(ctx)
+}
+
+func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, blockedID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return errRepoUserNotFound
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1, $2)
+		ON CONFLICT (blocker_id, blocked_id) DO NOTHING
+	`, blockerID, blockedID)
+	return err
+}
+
+func endMatchTx(ctx context.Context, tx pgx.Tx, userID, otherID string) (*string, error) {
+	var matchID string
+	err := tx.QueryRow(ctx, `
+		UPDATE matches SET unmatched_at = NOW(), unmatched_by = $1
+		WHERE user_a_id = LEAST($1::uuid, $2::uuid) AND user_b_id = GREATEST($1::uuid, $2::uuid)
+		  AND unmatched_at IS NULL
+		RETURNING id
+	`, userID, otherID).Scan(&matchID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &matchID, nil
+}
+
+func (r *PGRepository) Unblock(ctx context.Context, blockerID, blockedID string) error {
+	_, err := r.db.Exec(ctx, `DELETE FROM blocks WHERE blocker_id = $1 AND blocked_id = $2`, blockerID, blockedID)
+	return err
+}
+
+func (r *PGRepository) ListBlocks(ctx context.Context, blockerID string) ([]blockedRow, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT b.blocked_id, COALESCE(p.first_name, ''), b.created_at,
+		       (SELECT ph.id::text FROM photos ph WHERE ph.user_id = b.blocked_id ORDER BY ph.position LIMIT 1)
+		FROM blocks b
+		LEFT JOIN profiles p ON p.user_id = b.blocked_id
+		WHERE b.blocker_id = $1
+		ORDER BY b.created_at DESC
+		LIMIT 500
+	`, blockerID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (blockedRow, error) {
+		var b blockedRow
+		err := row.Scan(&b.UserID, &b.FirstName, &b.BlockedAt, &b.PhotoID)
+		return b, err
+	})
+}
+
+// Report stores a moderation report (one per reporter/reported pair) and
+// blocks the reported user.
+func (r *PGRepository) Report(ctx context.Context, reporterID, reportedID, reason, details string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := blockTx(ctx, tx, reporterID, reportedID); err != nil {
+		return err
+	}
+	if _, err := endMatchTx(ctx, tx, reporterID, reportedID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO reports (reporter_id, reported_id, reason, details) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (reporter_id, reported_id) WHERE reporter_id IS NOT NULL AND reported_id IS NOT NULL
+		DO UPDATE SET reason = EXCLUDED.reason, details = EXCLUDED.details, status = 'open', created_at = NOW()
+	`, reporterID, reportedID, reason, details); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

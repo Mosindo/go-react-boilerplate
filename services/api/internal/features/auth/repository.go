@@ -12,228 +12,326 @@ import (
 )
 
 var (
-	ErrRepositoryEmailExists = errors.New("auth email already exists")
-	ErrRepositoryNotFound    = errors.New("auth user not found")
-	ErrRepositorySessionGone = errors.New("auth session not found")
+	errRepoEmailExists = errors.New("auth: email already exists")
+	errRepoNotFound    = errors.New("auth: not found")
 )
 
-type StoredUser struct {
-	ID             string
-	Email          string
-	OrganizationID string
-	CreatedAt      time.Time
-}
-
 type StoredUserWithPassword struct {
-	User         StoredUser
+	User         User
 	PasswordHash string
 }
 
 type StoredSession struct {
-	ID             string
-	UserID         string
-	OrganizationID string
-	ExpiresAt      time.Time
-	CreatedAt      time.Time
-	LastUsedAt     *time.Time
+	ID        string
+	UserID    string
+	ExpiresAt time.Time
+}
+
+type ResetCode struct {
+	ID       string
+	CodeHash string
+	Attempts int
+}
+
+// MatchPartner identifies an active match that disappears with an account.
+type MatchPartner struct {
+	MatchID   string
+	PartnerID string
+}
+
+// DeletedAccount lists what must be cleaned up outside the database.
+type DeletedAccount struct {
+	StorageKeys []string
+	Partners    []MatchPartner
 }
 
 type Repository interface {
-	CreateUser(ctx context.Context, email, passwordHash string) (StoredUser, error)
+	CreateUser(ctx context.Context, email, passwordHash string) (User, error)
 	GetUserAuthByEmail(ctx context.Context, email string) (StoredUserWithPassword, error)
-	GetUserByID(ctx context.Context, userID string) (StoredUser, error)
+	GetUserAuthByID(ctx context.Context, userID string) (StoredUserWithPassword, error)
+	GetMe(ctx context.Context, userID string) (Me, error)
 	CreateSession(ctx context.Context, userID, tokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
-	GetActiveSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error)
-	RotateSessionToken(ctx context.Context, sessionID, nextTokenHash, userAgent, ipAddress string, expiresAt, usedAt time.Time) (StoredSession, error)
-	RevokeSessionByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
+	RotateSession(ctx context.Context, currentHash, nextHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
+	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error
+	CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time, minInterval time.Duration) (bool, error)
+	ActiveResetCode(ctx context.Context, userID string) (ResetCode, error)
+	IncrementResetAttempts(ctx context.Context, codeID string) error
+	CompletePasswordReset(ctx context.Context, userID, codeID, passwordHash string) error
+	DeleteUser(ctx context.Context, userID string) (DeletedAccount, error)
 }
 
 type PGRepository struct {
-	dbPool *pgxpool.Pool
+	db *pgxpool.Pool
 }
 
-func NewPGRepository(dbPool *pgxpool.Pool) *PGRepository {
-	return &PGRepository{dbPool: dbPool}
+func NewPGRepository(db *pgxpool.Pool) *PGRepository {
+	return &PGRepository{db: db}
 }
 
-func (r *PGRepository) CreateUser(ctx context.Context, email, passwordHash string) (StoredUser, error) {
-	var user StoredUser
-	err := r.dbPool.QueryRow(ctx, `
-		INSERT INTO users (email, password_hash, organization_id)
-		VALUES (
-			$1,
-			$2,
-			(SELECT id FROM organizations WHERE slug = 'default')
-		)
-		RETURNING id, email, organization_id, created_at
-	`, email, passwordHash).Scan(&user.ID, &user.Email, &user.OrganizationID, &user.CreatedAt)
+func (r *PGRepository) CreateUser(ctx context.Context, email, passwordHash string) (User, error) {
+	var user User
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO users (email, password_hash)
+		VALUES ($1, $2)
+		RETURNING id, email, created_at
+	`, email, passwordHash).Scan(&user.ID, &user.Email, &user.CreatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
-			return StoredUser{}, ErrRepositoryEmailExists
+			return User{}, errRepoEmailExists
 		}
-		return StoredUser{}, err
+		return User{}, err
 	}
 	return user, nil
 }
 
 func (r *PGRepository) GetUserAuthByEmail(ctx context.Context, email string) (StoredUserWithPassword, error) {
-	var user StoredUserWithPassword
-	err := r.dbPool.QueryRow(ctx, `
-		SELECT id, email, organization_id, password_hash, created_at
-		FROM users
-		WHERE email = $1
-	`, email).Scan(&user.User.ID, &user.User.Email, &user.User.OrganizationID, &user.PasswordHash, &user.User.CreatedAt)
+	return r.getUserAuth(ctx, `WHERE email = $1`, email)
+}
+
+func (r *PGRepository) GetUserAuthByID(ctx context.Context, userID string) (StoredUserWithPassword, error) {
+	return r.getUserAuth(ctx, `WHERE id = $1`, userID)
+}
+
+func (r *PGRepository) getUserAuth(ctx context.Context, where string, arg string) (StoredUserWithPassword, error) {
+	var stored StoredUserWithPassword
+	err := r.db.QueryRow(ctx, `SELECT id, email, created_at, password_hash FROM users `+where, arg).
+		Scan(&stored.User.ID, &stored.User.Email, &stored.User.CreatedAt, &stored.PasswordHash)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return StoredUserWithPassword{}, ErrRepositoryNotFound
+			return StoredUserWithPassword{}, errRepoNotFound
 		}
 		return StoredUserWithPassword{}, err
 	}
-	return user, nil
+	return stored, nil
 }
 
-func (r *PGRepository) GetUserByID(ctx context.Context, userID string) (StoredUser, error) {
-	var user StoredUser
-	err := r.dbPool.QueryRow(ctx, `
-		SELECT id, email, organization_id, created_at
-		FROM users
-		WHERE id = $1
-	`, userID).Scan(&user.ID, &user.Email, &user.OrganizationID, &user.CreatedAt)
+func (r *PGRepository) GetMe(ctx context.Context, userID string) (Me, error) {
+	var me Me
+	err := r.db.QueryRow(ctx, `
+		SELECT u.id, u.email, u.created_at,
+		       EXISTS (SELECT 1 FROM profiles p WHERE p.user_id = u.id),
+		       EXISTS (SELECT 1 FROM photos ph WHERE ph.user_id = u.id)
+		FROM users u
+		WHERE u.id = $1
+	`, userID).Scan(&me.ID, &me.Email, &me.CreatedAt, &me.HasProfile, &me.ProfileComplete)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return StoredUser{}, ErrRepositoryNotFound
+			return Me{}, errRepoNotFound
 		}
-		return StoredUser{}, err
+		return Me{}, err
 	}
-	return user, nil
+	me.ProfileComplete = me.HasProfile && me.ProfileComplete
+	return me, nil
 }
 
 func (r *PGRepository) CreateSession(ctx context.Context, userID, tokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error) {
 	var session StoredSession
-	err := r.dbPool.QueryRow(ctx, `
+	err := r.db.QueryRow(ctx, `
 		INSERT INTO sessions (user_id, token_hash, user_agent, ip_address, expires_at, last_used_at)
-		SELECT u.id, $2, $3, $4, $5, NOW()
-		FROM users u
-		WHERE u.id = $1
-		RETURNING id, user_id, expires_at, created_at, last_used_at
-	`, userID, tokenHash, nullableString(userAgent), nullableIP(ipAddress), expiresAt).Scan(
-		&session.ID,
-		&session.UserID,
-		&session.ExpiresAt,
-		&session.CreatedAt,
-		&session.LastUsedAt,
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return StoredSession{}, ErrRepositoryNotFound
-		}
-		return StoredSession{}, err
-	}
-
-	user, err := r.GetUserByID(ctx, session.UserID)
-	if err != nil {
-		return StoredSession{}, err
-	}
-	session.OrganizationID = user.OrganizationID
-	return session, nil
+		VALUES ($1, $2, $3, $4, $5, NOW())
+		RETURNING id, user_id, expires_at
+	`, userID, tokenHash, nullableString(userAgent), nullableIP(ipAddress), expiresAt).
+		Scan(&session.ID, &session.UserID, &session.ExpiresAt)
+	return session, err
 }
 
-func (r *PGRepository) GetActiveSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error) {
+// RotateSession swaps the refresh token hash atomically. A token can be used
+// once: a concurrent second use finds no row and fails.
+func (r *PGRepository) RotateSession(ctx context.Context, currentHash, nextHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error) {
 	var session StoredSession
-	err := r.dbPool.QueryRow(ctx, `
-		SELECT s.id, s.user_id, u.organization_id, s.expires_at, s.created_at, s.last_used_at
-		FROM sessions s
-		INNER JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = $1
-		  AND s.revoked_at IS NULL
-		  AND s.expires_at > NOW()
-	`, tokenHash).Scan(
-		&session.ID,
-		&session.UserID,
-		&session.OrganizationID,
-		&session.ExpiresAt,
-		&session.CreatedAt,
-		&session.LastUsedAt,
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return StoredSession{}, ErrRepositorySessionGone
-		}
-		return StoredSession{}, err
-	}
-	return session, nil
-}
-
-func (r *PGRepository) RotateSessionToken(ctx context.Context, sessionID, nextTokenHash, userAgent, ipAddress string, expiresAt, usedAt time.Time) (StoredSession, error) {
-	var session StoredSession
-	err := r.dbPool.QueryRow(ctx, `
+	err := r.db.QueryRow(ctx, `
 		UPDATE sessions
 		SET token_hash = $2,
 		    user_agent = COALESCE($3, user_agent),
 		    ip_address = COALESCE($4, ip_address),
 		    expires_at = $5,
-		    last_used_at = $6
-		WHERE id = $1
+		    last_used_at = NOW()
+		WHERE token_hash = $1
 		  AND revoked_at IS NULL
-		RETURNING id, user_id, expires_at, created_at, last_used_at
-	`, sessionID, nextTokenHash, nullableString(userAgent), nullableIP(ipAddress), expiresAt, usedAt).Scan(
-		&session.ID,
-		&session.UserID,
-		&session.ExpiresAt,
-		&session.CreatedAt,
-		&session.LastUsedAt,
-	)
+		  AND expires_at > NOW()
+		RETURNING id, user_id, expires_at
+	`, currentHash, nextHash, nullableString(userAgent), nullableIP(ipAddress), expiresAt).
+		Scan(&session.ID, &session.UserID, &session.ExpiresAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return StoredSession{}, ErrRepositorySessionGone
+			return StoredSession{}, errRepoNotFound
 		}
 		return StoredSession{}, err
 	}
-
-	user, err := r.GetUserByID(ctx, session.UserID)
-	if err != nil {
-		return StoredSession{}, err
-	}
-	session.OrganizationID = user.OrganizationID
 	return session, nil
 }
 
-func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error {
-	tag, err := r.dbPool.Exec(ctx, `
-		UPDATE sessions
-		SET revoked_at = $2,
-		    last_used_at = $2
-		WHERE token_hash = $1
-		  AND revoked_at IS NULL
-	`, tokenHash, revokedAt)
+func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL
+	`, tokenHash)
+	return err
+}
+
+// CreateResetCode stores a new code unless one was issued less than
+// minInterval ago (returns false then). Older unused codes are invalidated.
+func (r *PGRepository) CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time, minInterval time.Duration) (bool, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	// Serialize requests for the same user.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, userID); err != nil {
+		return false, err
+	}
+	var recent bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM password_reset_codes
+			WHERE user_id = $1 AND created_at > NOW() - make_interval(secs => $2)
+		)
+	`, userID, minInterval.Seconds()).Scan(&recent); err != nil {
+		return false, err
+	}
+	if recent {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE password_reset_codes SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL
+	`, userID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO password_reset_codes (user_id, code_hash, expires_at) VALUES ($1, $2, $3)
+	`, userID, codeHash, expiresAt); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+func (r *PGRepository) ActiveResetCode(ctx context.Context, userID string) (ResetCode, error) {
+	var code ResetCode
+	err := r.db.QueryRow(ctx, `
+		SELECT id, code_hash, attempts
+		FROM password_reset_codes
+		WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, userID).Scan(&code.ID, &code.CodeHash, &code.Attempts)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ResetCode{}, errRepoNotFound
+		}
+		return ResetCode{}, err
+	}
+	return code, nil
+}
+
+func (r *PGRepository) IncrementResetAttempts(ctx context.Context, codeID string) error {
+	_, err := r.db.Exec(ctx, `UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = $1`, codeID)
+	return err
+}
+
+// CompletePasswordReset changes the password, burns the code and revokes
+// every session of the user, all in one transaction.
+func (r *PGRepository) CompletePasswordReset(ctx context.Context, userID, codeID, passwordHash string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE password_reset_codes SET used_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND used_at IS NULL AND expires_at > NOW()
+	`, codeID, userID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrRepositorySessionGone
+		return errRepoNotFound
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1`, userID, passwordHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// DeleteUser removes the account; every personal row cascades. It returns
+// the photo storage keys and active match partners so the caller can delete
+// files and notify partners.
+func (r *PGRepository) DeleteUser(ctx context.Context, userID string) (DeletedAccount, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return DeletedAccount{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var result DeletedAccount
+	rows, err := tx.Query(ctx, `SELECT storage_key FROM photos WHERE user_id = $1`, userID)
+	if err != nil {
+		return DeletedAccount{}, err
+	}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return DeletedAccount{}, err
+		}
+		result.StorageKeys = append(result.StorageKeys, key)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return DeletedAccount{}, err
+	}
+
+	rows, err = tx.Query(ctx, `
+		SELECT id, CASE WHEN user_a_id = $1 THEN user_b_id ELSE user_a_id END
+		FROM matches
+		WHERE (user_a_id = $1 OR user_b_id = $1) AND unmatched_at IS NULL
+	`, userID)
+	if err != nil {
+		return DeletedAccount{}, err
+	}
+	for rows.Next() {
+		var p MatchPartner
+		if err := rows.Scan(&p.MatchID, &p.PartnerID); err != nil {
+			rows.Close()
+			return DeletedAccount{}, err
+		}
+		result.Partners = append(result.Partners, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return DeletedAccount{}, err
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	if err != nil {
+		return DeletedAccount{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return DeletedAccount{}, errRepoNotFound
+	}
+	return result, tx.Commit(ctx)
 }
 
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code == "23505"
-	}
-	return false
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func nullableString(value string) any {
 	if value == "" {
 		return nil
 	}
+	if len(value) > 512 {
+		return value[:512]
+	}
 	return value
 }
 
 func nullableIP(value string) any {
-	if value == "" {
-		return nil
-	}
 	ip := net.ParseIP(value)
 	if ip == nil {
 		return nil

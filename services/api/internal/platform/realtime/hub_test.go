@@ -1,0 +1,77 @@
+package realtime
+
+import (
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+)
+
+func newTestServer(t *testing.T) (*Hub, string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	hub := NewHub(func(token string) (string, time.Time, error) {
+		if token == "good" {
+			return "user-1", time.Now().Add(time.Minute), nil
+		}
+		return "", time.Time{}, errors.New("bad token")
+	}, nil)
+	r := gin.New()
+	r.GET("/ws", hub.Handler())
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	return hub, "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+}
+
+func TestHubAuthAndPublish(t *testing.T) {
+	hub, url := newTestServer(t)
+	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.WriteJSON(map[string]string{"type": "auth", "token": "good"}); err != nil {
+		t.Fatal(err)
+	}
+	var evt Event
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := conn.ReadJSON(&evt); err != nil || evt.Type != "ready" {
+		t.Fatalf("expected ready, got %+v %v", evt, err)
+	}
+
+	hub.Publish("user-2", Event{Type: "ignored"})
+	hub.Publish("user-1", Event{Type: "message.new", Data: map[string]string{"id": "m1"}})
+	if err := conn.ReadJSON(&evt); err != nil || evt.Type != "message.new" {
+		t.Fatalf("expected message.new, got %+v %v", evt, err)
+	}
+	if hub.ConnectionCount("user-1") != 1 {
+		t.Fatalf("expected one connection")
+	}
+
+	hub.Disconnect("user-1")
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Fatal("expected connection to be closed")
+	}
+}
+
+func TestHubRejectsBadToken(t *testing.T) {
+	_, url := newTestServer(t)
+	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.WriteJSON(map[string]string{"type": "auth", "token": "nope"})
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err = conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != 4001 {
+		t.Fatalf("expected close 4001, got %v", err)
+	}
+}
