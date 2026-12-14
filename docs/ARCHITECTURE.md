@@ -47,7 +47,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
 | `profiles` | Profil (prénom, date de naissance, genre, bio, métier, objectif, ville), préférences, centres d'intérêt, position approximative, réglages de confidentialité, vue publique d'un profil, enrichissement en lot (photos + intérêts) utilisé par les autres features. |
 | `photos` | Upload, remplacement, suppression (positions compactées), ordre (photo principale = position 0), service des fichiers via URL signée. |
 | `discovery` | Fil de découverte (candidats compatibles + classement), swipes, création des matchs, likes reçus, unmatch. |
-| `chat` | Conversations (une par match), messages paginés, accusés de lecture, masquage local. |
+| `chat` | Conversations (une par match), messages paginés, accusés de lecture, suppression locale (liste et historique effacés pour l'appelant seulement). |
 | `safety` | Blocages, signalements (avec blocage automatique et masquage à 3 signalements). |
 | `notifications` | Notifications in-app créées uniquement par le serveur, lecture, compteur, regroupement des likes. |
 

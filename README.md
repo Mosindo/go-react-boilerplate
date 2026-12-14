@@ -296,7 +296,8 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
   l'appareil. Servies via des URLs signées HMAC à durée limitée (cacheables), jamais listables.
 - **Chat** : une conversation par match ; accès refusé (404) si l'on n'est pas participant, si le match est terminé ou
   en cas de blocage. Temps réel par WebSocket authentifié par un premier message (pas de token dans l'URL), resynchro
-  automatique à la reconnexion. « Supprimer la conversation » la masque seulement pour soi.
+  automatique à la reconnexion. « Supprimer la conversation » l'efface pour soi seulement (liste et historique) ;
+  si l'autre écrit à nouveau, seuls les nouveaux messages apparaissent.
 - **Signalement** = blocage immédiat + rapport confidentiel ; masquage automatique à 3 signalements distincts.
 - **Suppression de compte** : mot de passe redemandé, suppression en cascade de toutes les données personnelles et
   des fichiers photos ; les signalements restent (anonymisés) pour l'historique de modération.

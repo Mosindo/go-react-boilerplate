@@ -67,7 +67,7 @@ func (s *Service) ListMessages(ctx context.Context, userID, conversationID strin
 	if err != nil {
 		return MessagesResponse{}, err
 	}
-	msgs, err := s.repo.ListMessages(ctx, conversationID, cursor, limit+1)
+	msgs, err := s.repo.ListMessages(ctx, conversationID, acc.HiddenAt, cursor, limit+1)
 	if err != nil {
 		return MessagesResponse{}, err
 	}
@@ -118,8 +118,10 @@ func (s *Service) MarkRead(ctx context.Context, userID, conversationID string) e
 	return nil
 }
 
-// Hide removes the conversation from the caller's list only ("delete for
-// me"). It reappears if a new message arrives.
+// Hide deletes the conversation for the caller only ("delete for me"): it
+// leaves their list and its history stays invisible to them. If the peer
+// writes again, the conversation reappears with the new messages only. The
+// peer keeps the full history.
 func (s *Service) Hide(ctx context.Context, userID, conversationID string) error {
 	if _, err := s.access(ctx, userID, conversationID); err != nil {
 		return err

@@ -16,6 +16,9 @@ var errRepoNotFound = errors.New("chat: conversation not accessible")
 type access struct {
 	PeerID         string
 	PeerLastReadAt *time.Time
+	// HiddenAt is when the caller deleted the conversation locally. Messages
+	// older than this stay invisible to the caller (but not to the peer).
+	HiddenAt *time.Time
 }
 
 type conversationRow struct {
@@ -26,7 +29,7 @@ type conversationRow struct {
 type Repository interface {
 	ListConversations(ctx context.Context, userID string, cursor *httpx.Cursor, limit int, conversationID *string) ([]conversationRow, error)
 	Access(ctx context.Context, userID, conversationID string) (access, error)
-	ListMessages(ctx context.Context, conversationID string, cursor *httpx.Cursor, limit int) ([]Message, error)
+	ListMessages(ctx context.Context, conversationID string, after *time.Time, cursor *httpx.Cursor, limit int) ([]Message, error)
 	CreateMessage(ctx context.Context, conversationID, senderID, body string) (Message, error)
 	MarkRead(ctx context.Context, userID, conversationID string) (time.Time, error)
 	Hide(ctx context.Context, userID, conversationID string) error
@@ -78,6 +81,7 @@ func (r *PGRepository) ListConversations(ctx context.Context, userID string, cur
 		LEFT JOIN LATERAL (
 		    SELECT id, sender_id, body, created_at FROM messages
 		    WHERE conversation_id = c.id
+		      AND (cp.hidden_at IS NULL OR created_at > cp.hidden_at)
 		    ORDER BY created_at DESC, id DESC
 		    LIMIT 1
 		) lm ON TRUE
@@ -116,21 +120,23 @@ func (r *PGRepository) ListConversations(ctx context.Context, userID string, cur
 func (r *PGRepository) Access(ctx context.Context, userID, conversationID string) (access, error) {
 	var a access
 	err := r.db.QueryRow(ctx, `
-		SELECT op.user_id, op.last_read_at
+		SELECT op.user_id, op.last_read_at, cp.hidden_at
 		FROM conversation_participants cp
 		JOIN conversations c ON c.id = cp.conversation_id
 		JOIN matches m ON m.id = c.match_id
 		JOIN conversation_participants op ON op.conversation_id = c.id AND op.user_id <> cp.user_id
 		WHERE cp.conversation_id = $1 AND cp.user_id = $2
 		  AND `+activeConversationSQL+`
-	`, conversationID, userID).Scan(&a.PeerID, &a.PeerLastReadAt)
+	`, conversationID, userID).Scan(&a.PeerID, &a.PeerLastReadAt, &a.HiddenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return access{}, errRepoNotFound
 	}
 	return a, err
 }
 
-func (r *PGRepository) ListMessages(ctx context.Context, conversationID string, cursor *httpx.Cursor, limit int) ([]Message, error) {
+// ListMessages pages through a conversation, newest first. When after is
+// set, only messages strictly newer than it are returned.
+func (r *PGRepository) ListMessages(ctx context.Context, conversationID string, after *time.Time, cursor *httpx.Cursor, limit int) ([]Message, error) {
 	var cursorAt *time.Time
 	var cursorID *string
 	if cursor != nil {
@@ -141,9 +147,10 @@ func (r *PGRepository) ListMessages(ctx context.Context, conversationID string, 
 		FROM messages
 		WHERE conversation_id = $1
 		  AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3::uuid))
+		  AND ($5::timestamptz IS NULL OR created_at > $5)
 		ORDER BY created_at DESC, id DESC
 		LIMIT $4
-	`, conversationID, cursorAt, cursorID, limit)
+	`, conversationID, cursorAt, cursorID, limit, after)
 	if err != nil {
 		return nil, err
 	}

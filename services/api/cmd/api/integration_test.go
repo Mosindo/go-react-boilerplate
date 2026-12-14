@@ -630,6 +630,20 @@ func TestMatchingAndChat(t *testing.T) {
 	if !strings.Contains(string(e.do("GET", "/conversations", alice.Access, nil).Body), convID) {
 		t.Fatal("a new message must bring the conversation back")
 	}
+	var afterHide struct {
+		Messages []struct{ Body string } `json:"messages"`
+	}
+	e.do("GET", "/conversations/"+convID+"/messages", alice.Access, nil).json(t, &afterHide)
+	if len(afterHide.Messages) != 1 || afterHide.Messages[0].Body != "tu es là ?" {
+		t.Fatalf("history deleted by alice must stay deleted for her, got %d messages", len(afterHide.Messages))
+	}
+	var bobThread struct {
+		Messages []struct{ Body string } `json:"messages"`
+	}
+	e.do("GET", "/conversations/"+convID+"/messages?limit=50", bob.Access, nil).json(t, &bobThread)
+	if len(bobThread.Messages) < 2 {
+		t.Fatal("alice's local deletion must not remove bob's history")
+	}
 
 	// Notifications.
 	var notifs struct {

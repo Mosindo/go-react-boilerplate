@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+- Deleting a conversation locally now also erases its history for that user: if the peer writes again, only the
+  new messages are shown (the peer keeps the full history).
+
 ## [1.0.0] - 2026-12-13
 
 ### Added

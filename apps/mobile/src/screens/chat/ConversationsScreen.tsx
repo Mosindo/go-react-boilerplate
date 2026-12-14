@@ -28,7 +28,7 @@ export default function ConversationsScreen() {
     if (
       !(await confirm(
         "Supprimer la conversation ?",
-        `Elle disparaîtra de votre liste. ${c.peer.firstName} n'est pas prévenu·e.`,
+        `L'historique sera effacé pour vous uniquement. ${c.peer.firstName} n'est pas prévenu·e.`,
         "Supprimer",
         true
       ))
@@ -37,6 +37,8 @@ export default function ConversationsScreen() {
     }
     try {
       await chatApi.hide(c.id);
+      // The deleted history stays gone for this user: drop the cached thread.
+      client.removeQueries({ queryKey: keys.messages(c.id) });
       void client.invalidateQueries({ queryKey: keys.conversations });
     } catch (e) {
       showToast(errorMessage(e), "error");
