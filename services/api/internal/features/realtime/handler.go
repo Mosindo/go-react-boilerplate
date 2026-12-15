@@ -1,0 +1,105 @@
+// Package realtime exposes the WebSocket endpoint that streams server events
+// (messages, read receipts, matches, notifications) to signed-in clients.
+package realtime
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"example.com/api/internal/platform/httpx"
+	"example.com/api/internal/platform/logger"
+	platformrt "example.com/api/internal/platform/realtime"
+	"github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	writeTimeout = 10 * time.Second
+	pingInterval = 25 * time.Second
+)
+
+type Handler struct {
+	hub            *platformrt.Hub
+	tickets        *platformrt.Tickets
+	allowedOrigins []string
+}
+
+// NewHandler: allowedOrigins restricts browser origins when configured.
+// Native clients send no Origin header; authentication relies on the
+// single-use ticket, which a cross-site page cannot obtain.
+func NewHandler(hub *platformrt.Hub, tickets *platformrt.Tickets, allowedOrigins []string) *Handler {
+	return &Handler{hub: hub, tickets: tickets, allowedOrigins: allowedOrigins}
+}
+
+// Ticket issues a short-lived, single-use ticket for opening the socket.
+func (h *Handler) Ticket(c *gin.Context) {
+	ticket, err := h.tickets.Issue(httpx.UserID(c))
+	if err != nil {
+		httpx.HandleError(c, "realtime.ticket", err, nil)
+		return
+	}
+	httpx.NoStore(c)
+	c.JSON(http.StatusOK, gin.H{"ticket": ticket, "expiresIn": int(h.tickets.TTL().Seconds())})
+}
+
+// Connect upgrades the connection after redeeming the ticket.
+func (h *Handler) Connect(c *gin.Context) {
+	userID, ok := h.tickets.Redeem(c.Query("ticket"))
+	if !ok {
+		httpx.Fail(c, http.StatusUnauthorized, "unauthorized", "invalid or expired ticket")
+		return
+	}
+	opts := &websocket.AcceptOptions{}
+	if len(h.allowedOrigins) > 0 {
+		opts.OriginPatterns = h.allowedOrigins
+	} else {
+		opts.InsecureSkipVerify = true
+	}
+	conn, err := websocket.Accept(c.Writer, c.Request, opts)
+	if err != nil {
+		logger.LogHandlerError(c, "realtime.accept", http.StatusBadRequest, err)
+		return
+	}
+	conn.SetReadLimit(1024)
+	c.Set("userID", userID)
+
+	client := h.hub.Register(userID)
+	defer h.hub.Unregister(client)
+
+	// Clients never send data; CloseRead handles control frames and cancels
+	// ctx when the peer goes away.
+	ctx := conn.CloseRead(context.Background())
+	ticker := time.NewTicker(pingInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			conn.Close(websocket.StatusNormalClosure, "")
+			return
+		case <-client.Done():
+			conn.Close(websocket.StatusTryAgainLater, "reconnect")
+			return
+		case payload := <-client.Send:
+			wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+			err := conn.Write(wctx, websocket.MessageText, payload)
+			cancel()
+			if err != nil {
+				return
+			}
+		case <-ticker.C:
+			pctx, cancel := context.WithTimeout(ctx, writeTimeout)
+			err := conn.Ping(pctx)
+			cancel()
+			if err != nil {
+				return
+			}
+		}
+	}
+}
+
+func RegisterRoutes(r gin.IRouter, h *Handler, requireUser gin.HandlerFunc) {
+	r.POST("/realtime/ticket", requireUser, h.Ticket)
+	r.GET("/realtime", h.Connect)
+}
