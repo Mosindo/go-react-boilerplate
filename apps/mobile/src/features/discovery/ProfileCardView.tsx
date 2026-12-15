@@ -10,10 +10,12 @@ import { useTheme } from "../../theme/ThemeProvider";
 type Props = {
   card: ProfileCard;
   onOpenDetails: () => void;
+  /** Background card: rendered for the visual stack only, hidden from assistive tech. */
+  inert?: boolean;
 };
 
 /** Discovery card: photo carousel (tap left/right), essentials, interests. */
-export function ProfileCardView({ card, onOpenDetails }: Props) {
+export function ProfileCardView({ card, onOpenDetails, inert }: Props) {
   const { colors, radii, spacing } = useTheme();
   const [photoIndex, setPhotoIndex] = useState(0);
   const [width, setWidth] = useState(1);
@@ -29,7 +31,10 @@ export function ProfileCardView({ card, onOpenDetails }: Props) {
     <View
       style={[styles.card, { borderRadius: radii.xl, backgroundColor: colors.surfaceMuted }]}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-      testID="discovery-card"
+      testID={inert ? undefined : "discovery-card"}
+      aria-hidden={inert}
+      accessibilityElementsHidden={inert}
+      importantForAccessibility={inert ? "no-hide-descendants" : "auto"}
     >
       {photo ? (
         <Image
@@ -39,12 +44,14 @@ export function ProfileCardView({ card, onOpenDetails }: Props) {
           accessibilityLabel={`Photo de ${card.firstName}`}
         />
       ) : null}
-      <Pressable
-        style={StyleSheet.absoluteFill}
-        onPress={(e) => onTap(e.nativeEvent.locationX)}
-        accessibilityRole="button"
-        accessibilityLabel="Photo suivante"
-      />
+      {inert ? null : (
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={(e) => onTap(e.nativeEvent.locationX)}
+          accessibilityRole="button"
+          accessibilityLabel="Photo suivante"
+        />
+      )}
       {card.photos.length > 1 ? (
         <View style={[styles.dots, { top: spacing.sm, left: spacing.sm, right: spacing.sm }]} pointerEvents="none">
           {card.photos.map((p, i) => (
@@ -79,16 +86,18 @@ export function ProfileCardView({ card, onOpenDetails }: Props) {
               </View>
             ) : null}
           </View>
-          <Pressable
-            onPress={onOpenDetails}
-            accessibilityRole="button"
-            accessibilityLabel={`Voir le profil complet de ${card.firstName}`}
-            hitSlop={10}
-            style={styles.infoButton}
-            testID="discovery-open-profile"
-          >
-            <Ionicons name="information-circle-outline" size={30} color="#FFFFFF" />
-          </Pressable>
+          {inert ? null : (
+            <Pressable
+              onPress={onOpenDetails}
+              accessibilityRole="button"
+              accessibilityLabel={`Voir le profil complet de ${card.firstName}`}
+              hitSlop={10}
+              style={styles.infoButton}
+              testID="discovery-open-profile"
+            >
+              <Ionicons name="information-circle-outline" size={30} color="#FFFFFF" />
+            </Pressable>
+          )}
         </View>
         {card.interests.length > 0 ? (
           <View style={[styles.interests, { marginTop: spacing.sm }]}>

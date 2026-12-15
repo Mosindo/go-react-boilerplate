@@ -90,7 +90,7 @@ export const SwipeDeck = forwardRef<SwipeDeckHandle, Props>(function SwipeDeck({
           style={[StyleSheet.absoluteFill, { transform: [{ scale: nextScale }] }]}
           pointerEvents="none"
         >
-          <ProfileCardView card={next} onOpenDetails={() => undefined} />
+          <ProfileCardView card={next} onOpenDetails={() => undefined} inert />
         </Animated.View>
       ) : null}
       {top ? (
