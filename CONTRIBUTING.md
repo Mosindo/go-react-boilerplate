@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to Meetsme.
 
 ## Ground Rules
 
@@ -35,7 +35,7 @@ Use short, descriptive branch names:
 - `feat/user-profiles`
 - `fix/chat-pagination`
 - `docs/architecture-update`
-- `chore/qa-lite-cleanup`
+- `chore/ci-cleanup`
 
 For automated agent work, use the `codex/` prefix.
 
@@ -82,15 +82,24 @@ go test ./...
 go build ./cmd/api
 ```
 
+Backend integration tests need a disposable database (the suite drops and
+recreates its schema):
+
 ```bash
-cd apps/mobile
-npx tsc --noEmit
+DATABASE_URL_TEST=postgres://postgres:postgres@localhost:5432/app_test?sslmode=disable go test ./...
 ```
 
-If the change touches integrated flows, also run:
+```bash
+cd apps/mobile
+npm run typecheck && npm run lint && npm run format:check && npm test
+```
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+If the change touches integrated flows, also run the web end-to-end journey
+(see "Tests" in `README.md`):
+
+```bash
+cd apps/mobile
+npm run build:web && npm run e2e:web
 ```
 
 ## Documentation Expectations

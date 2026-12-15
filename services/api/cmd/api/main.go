@@ -114,7 +114,9 @@ func setupRouter(d deps) (*gin.Engine, error) {
 	r.Use(middleware.RequestMetrics())
 	r.Use(middleware.RequestLogger())
 	r.Use(middleware.BodyLimit(1 << 20))
-	r.Use(ratelimit.Middleware(ratelimit.New(300, 200*time.Millisecond), "global", ratelimit.ByIP))
+	// Coarse per-IP ceiling (generous: mobile carriers share IPs behind NAT);
+	// sensitive routes have their own tighter per-user or per-IP budgets.
+	r.Use(ratelimit.Middleware(ratelimit.New(600, 50*time.Millisecond), "global", ratelimit.ByIP))
 
 	jwtSecret := []byte(d.cfg.JWTSecret)
 	signer := media.NewSigner(jwtSecret)

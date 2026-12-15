@@ -1,289 +1,285 @@
-# go-react-saas
+# Meetsme
 
-`go-react-saas` is a reusable fullstack monorepo for building social networks, forums, SaaS products, marketplaces, and community apps with a shared Go API, PostgreSQL database, Docker-based infrastructure, and React / React Native clients.
+Meetsme est une application de rencontre **100 % gratuite** : pas d'abonnement, pas de « boost » payant, pas de limite de likes, pas de publicité, aucune fonctionnalité verrouillée.
 
-## Project Overview
+Deux personnes peuvent : créer un compte, construire leur profil (photos, bio, centres d'intérêt, préférences), découvrir des profils compatibles près de chez elles, liker ou passer, obtenir un match quand l'intérêt est réciproque, discuter en temps réel, recevoir des notifications, gérer leur confidentialité, bloquer ou signaler quelqu'un, et supprimer leur compte et leurs données.
 
-This repository provides a production-minded starting point for fullstack products that need:
-- a typed mobile frontend
-- a modular Go API
-- explicit PostgreSQL persistence
-- session-based authentication with refresh-token rotation
-- multi-tenant SaaS foundations with organizations and subscriptions
-- containerized local development
-- predictable smoke and QA scripts
+- **API** : Go (Gin, pgx, PostgreSQL, JWT HS256, WebSocket) — `services/api`
+- **App** : React Native / Expo (iOS, Android, Web), TypeScript, React Navigation, React Query — `apps/mobile`
 
-The codebase is intentionally generic. Core modules can be composed and extended without assuming a single business vertical.
+---
 
-The default Docker Compose project name is `go-react-saas`, which keeps generated container, network, and volume names stable across environments.
+## Sommaire
 
-## Stack Description
+1. [Fonctionnalités](#fonctionnalités)
+2. [Stack technique](#stack-technique)
+3. [Architecture](#architecture)
+4. [Installation et lancement local](#installation-et-lancement-local)
+5. [Variables d'environnement](#variables-denvironnement)
+6. [Base de données, migrations et seed](#base-de-données-migrations-et-seed)
+7. [Tests et qualité](#tests-et-qualité)
+8. [Build et déploiement](#build-et-déploiement)
+9. [Référence de l'API](#référence-de-lapi)
+10. [Sécurité et vie privée](#sécurité-et-vie-privée)
+11. [Décisions techniques et produit](#décisions-techniques-et-produit)
 
-### Backend
-- Go
-- Gin
-- PostgreSQL
-- `pgxpool`
-- JWT authentication with access tokens + refresh tokens
-- explicit SQL queries without an ORM
+---
 
-### Frontend
-- React Native with Expo
-- React-compatible structure for additional clients
-- TypeScript
-- React Navigation
-- React Query for auth/session orchestration
+## Fonctionnalités
 
-### Infrastructure
-- Docker
-- Docker Compose
-- GitHub Actions for QA automation
+| Domaine | Ce qui est livré |
+| --- | --- |
+| Compte | Inscription, connexion, session persistante (refresh token rotatif), déconnexion, récupération de mot de passe par code e-mail, suppression définitive du compte |
+| Onboarding | Prénom, date de naissance (18+ obligatoire), genre, bio, métier, ville, centres d'intérêt, préférences, localisation approximative (facultative), photos |
+| Photos | Jusqu'à 6 photos, compression sur l'appareil, ré-encodage serveur (métadonnées/GPS supprimés), photo principale, réorganisation, remplacement, suppression |
+| Découverte | Pile de cartes « swipe » (geste ou boutons), carrousel photo, distance approximative, centres d'intérêt, profil complet |
+| Matching | Like / passer, match uniquement si réciproque, aucun doublon, profils déjà traités jamais reproposés, algorithme de classement remplaçable |
+| Chat | Conversation dès le match, temps réel (WebSocket), heure d'envoi, lu/non-lu, accusés de lecture, historique paginé, envoi optimiste avec ré-essai, suppression locale, annulation du match |
+| Notifications | Nouveau match, premier message non lu ; liste, badge, temps réel, « tout marquer lu » |
+| Confidentialité | Mettre son profil en pause, masquer sa distance, supprimer sa position, liste des personnes bloquées |
+| Sécurité / modération | Blocage (supprime le match et la conversation), signalement (bloque aussi), masquage automatique d'un profil signalé par 3 personnes, rate limiting |
+| Thème | Identité visuelle originale, mode clair / sombre automatique, états de chargement, vides et d'erreur, retours (toasts), libellés d'accessibilité |
 
-## Monorepo Structure
+## Stack technique
+
+### Backend (`services/api`)
+- Go 1.24, **Gin**, **pgx/pgxpool** (SQL explicite, pas d'ORM), PostgreSQL 16
+- JWT **HS256** (algorithme vérifié, expiration obligatoire) + refresh tokens opaques hachés en base, rotation à chaque usage
+- bcrypt pour les mots de passe
+- `github.com/coder/websocket` pour le temps réel (seule dépendance ajoutée, sans dépendances transitives)
+- Traitement d'image en bibliothèque standard (`image/jpeg`, `image/png`)
+
+### Mobile (`apps/mobile`)
+- Expo SDK 54, React Native 0.81, React 19, TypeScript strict
+- React Navigation (tabs + native stack), **@tanstack/react-query** (cache, pagination, synchronisation)
+- `expo-secure-store` (jetons), `expo-image-picker` + `expo-image-manipulator` (photos), `expo-location` (position approximative)
+- Gestes de swipe avec `Animated` + `PanResponder` (aucune dépendance native supplémentaire)
+- ESLint (`eslint-config-expo`), Prettier, tests unitaires `node:test`, E2E Playwright sur le build web
+
+### Infra
+- Docker (image API non-root, binaires `api` et `seed`), Docker Compose (Postgres + API + volumes)
+- GitHub Actions : tests Go (dont intégration sur Postgres réel, `-race`), lint/typecheck/tests/build web, E2E web, démarrage du conteneur
+
+## Architecture
 
 ```text
 .
-├─ apps/
-│  └─ mobile/
-│     ├─ App.tsx
-│     ├─ babel.config.js
-│     ├─ e2e/
-│     ├─ scripts/
-│     └─ src/
-│        ├─ api/
-│        ├─ components/
-│        ├─ screens/
-│        ├─ store/
-│        ├─ theme/
-│        └─ utils/
-├─ docs/
-│  └─ ARCHITECTURE.md
-├─ infra/
-│  └─ docker-compose.yml
-├─ scripts/
-│  ├─ qa-lite.ps1
-│  ├─ smoke-all.ps1
-│  └─ smoke-api.ps1
-├─ services/
-│  └─ api/
-│     ├─ cmd/api/
-│     └─ internal/
-│        ├─ features/
-│        └─ platform/
-├─ AGENTS.md
-├─ CHANGELOG.md
-├─ CODE_OF_CONDUCT.md
-├─ CONTRIBUTING.md
-└─ README.md
+├─ apps/mobile/                 # App Expo (iOS / Android / Web)
+│  ├─ App.tsx                   # Providers : thème, session, toasts, navigation
+│  ├─ e2e/web-critical-flow.mjs # Parcours critique E2E (Playwright)
+│  └─ src/
+│     ├─ api/                   # Client HTTP (refresh auto), endpoints typés, queries
+│     ├─ components/            # Design system (Button, TextField, Dialog, Chip…)
+│     ├─ domain/                # Règles pures (validation, formatage) + tests
+│     ├─ features/              # auth, onboarding, discovery, matches, chat, notifications, profile
+│     ├─ navigation/            # Navigateurs et types de routes
+│     ├─ realtime/              # WebSocket → cache React Query
+│     ├─ session/               # État d'authentification
+│     ├─ store/                 # Stockage sécurisé des jetons
+│     └─ theme/                 # Tokens clair/sombre, typographie
+├─ services/api/
+│  ├─ cmd/api/                  # Composition root + tests d'intégration HTTP
+│  ├─ cmd/seed/                 # Données de démonstration (hors production)
+│  └─ internal/
+│     ├─ platform/              # config, db (+migrations), middleware, httpx, ratelimit,
+│     │                         # storage, media (URLs signées), imaging, realtime, mailer, logger
+│     └─ features/              # auth, profiles, photos, matching, chat, safety,
+│                               # notifications, realtime
+├─ docs/ARCHITECTURE.md
+└─ docker-compose.yml
 ```
 
-## Backend Architecture Overview
+Règles respectées : un seul serveur Gin, `handler → service → repository`, aucune requête SQL dans les handlers, logique métier dans les services, préoccupations transverses dans `platform`. L'application mobile n'accède jamais au réseau en dehors de `src/api`. Détails : [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-The API uses a feature-first structure with a small shared platform layer.
+## Installation et lancement local
 
-- `services/api/cmd/api/main.go` is the composition root
-- `services/api/internal/platform` contains cross-cutting concerns such as config, database setup, middleware, logging, and shared errors
-- `services/api/internal/features` contains domain modules such as `auth`, `users`, `chat`, `posts`, `comments`, `notifications`, `files`, and `billing`
+### Prérequis
+- Docker + Docker Compose **ou** Go 1.24+ et PostgreSQL 16
+- Node.js 22+ et npm
 
-Each feature follows the same shape:
-- `handler.go`
-- `service.go`
-- `repository.go`
-- `model.go`
-- `routes.go`
-
-This keeps routing, business logic, and SQL separated while making new modules easy to add.
-
-For a deeper breakdown, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Frontend Architecture Overview
-
-The mobile app is organized around generic product surfaces:
-- authentication
-- home feed
-- chat
-- notifications
-- profile
-- session restoration and refresh-token aware auth state
-
-Within `apps/mobile/src`:
-- `api` contains REST clients
-- `hooks` contains React Query-powered auth/session hooks
-- `screens` contains route-level UI
-- `shared/ui` contains reusable UI primitives and tokens
-- `shared/layout` contains global layout and navigation shells
-- `shared/feedback` contains reusable loading, error, and empty states
-- `store` contains token/session persistence
-- `theme` contains shared design tokens
-- `utils` contains shared helpers
-
-The current frontend shell is designed to be reused and extended rather than tied to a single product concept.
-
-## How To Run Locally
-
-## Prerequisites
-
-- Node.js 20+
-- npm
-- Go 1.23+ with toolchain support
-- Docker Desktop or Docker Engine
-
-## 1. Prepare environment
-
-Copy .env.example to .env and provide a strong JWT_SECRET before starting the stack.
-
-## 2. Start PostgreSQL and the API with Docker
-
-PowerShell:
-
-```powershell
-$env:JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-$env:APP_BASE_URL='http://localhost:18080'
-docker compose up --build -d
-```
-
-Bash:
+### 1. Configurer l'environnement
 
 ```bash
-export JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-export APP_BASE_URL='http://localhost:18080'
-docker compose up --build -d
+cp .env.example .env
+# Générez un secret fort et collez-le dans JWT_SECRET :
+openssl rand -base64 48
 ```
 
-The API is exposed on `http://localhost:18080`.
-
-Optional Stripe billing variables:
-
-```powershell
-$env:STRIPE_SECRET_KEY='sk_test_...'
-$env:STRIPE_WEBHOOK_SECRET='whsec_...'
-$env:STRIPE_PRICE_ID='price_...'
-```
-
-Health check:
+### 2a. Lancer l'API avec Docker (recommandé)
 
 ```bash
-curl http://localhost:18080/health
+docker compose up --build -d
+curl http://localhost:18080/health        # {"status":"ok"}
 ```
 
-## 3. Run the API directly
+Les migrations s'appliquent automatiquement au démarrage. L'API écoute sur le port hôte **18080**.
 
-PowerShell:
-
-```powershell
-cd services/api
-$env:DATABASE_URL='postgresql://app:app@localhost:5432/app?sslmode=disable'
-$env:JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-go run ./cmd/api
-```
-
-Bash:
+### 2b. … ou lancer l'API sans Docker
 
 ```bash
 cd services/api
-export DATABASE_URL='postgresql://app:app@localhost:5432/app?sslmode=disable'
-export JWT_SECRET='replace-with-a-random-secret-at-least-32-characters-long'
-go run ./cmd/api
+export DATABASE_URL='postgres://postgres:postgres@localhost:5432/app?sslmode=disable'
+export JWT_SECRET="$(openssl rand -base64 48)"
+export ALLOWED_ORIGINS='http://localhost:8081'
+PORT=18080 go run ./cmd/api
 ```
 
-## 4. Start the mobile app
+### 3. (Facultatif) Ajouter des profils de démonstration
+
+```bash
+docker compose exec api ./seed                     # avec Docker
+# ou : cd services/api && go run ./cmd/seed        # sans Docker (mêmes variables)
+```
+
+Voir [Seed](#seed-données-de-démonstration) pour faire en sorte que des profils démo vous aient déjà liké.
+
+### 4. Lancer l'application
 
 ```bash
 cd apps/mobile
-npm install
-npm run start
+npm ci
+npm run web          # navigateur  → http://localhost:8081
+npm run ios          # simulateur iOS (localhost fonctionne)
+npm run android      # émulateur Android (10.0.2.2 utilisé automatiquement)
+npm run start:phone  # téléphone physique : détecte l'IP LAN et la passe à l'app
 ```
 
-Other launch targets:
+> **Téléphone physique** : n'utilisez jamais `localhost`. Définissez `EXPO_PUBLIC_API_URL=http://<IP_LAN>:18080` (voir `apps/mobile/.env.example`) ou utilisez `npm run start:phone`. Vérifiez qu'aucun autre service n'occupe le port : `docker compose ps`, puis `curl http://<IP_LAN>:18080/health`. En cas de conflit, changez le port hôte (ex. `28080:8080`) dans `docker-compose.yml`, dans `scripts/start-phone.js` et dans votre `EXPO_PUBLIC_API_URL`.
 
-```bash
-npm run android
-npm run ios
-npm run web
-```
+### Récupération de mot de passe en local
+Sans `SMTP_HOST`, l'API (hors production) écrit l'e-mail et son code dans ses logs : `docker compose logs api | grep dev_mail`.
 
-For physical devices, set:
+## Variables d'environnement
 
-```bash
-EXPO_PUBLIC_API_URL=http://<LAN_IP>:18080
-```
+### API (`.env.example` à la racine)
 
-## 5. Run checks
+| Variable | Obligatoire | Défaut | Rôle |
+| --- | --- | --- | --- |
+| `JWT_SECRET` | **oui** | — | Clé HS256 (≥ 32 caractères, valeurs « placeholder » refusées). Sert aussi à dériver les clés des URLs médias et des codes de récupération |
+| `DATABASE_URL` | **oui** | — | Connexion PostgreSQL (un seul pool partagé) |
+| `PORT` | non | `8080` | Port d'écoute dans le conteneur |
+| `APP_ENV` | non | `development` | `development`, `test` ou `production` |
+| `UPLOAD_DIR` | non | `./data/uploads` | Stockage des photos (volume persistant en prod) |
+| `ALLOWED_ORIGINS` | non | vide | Origines navigateur autorisées (CORS + WebSocket), séparées par des virgules |
+| `TRUSTED_PROXIES` | non | vide | IP/CIDR des reverse proxies autorisés à fournir `X-Forwarded-For` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | non | — | Envoi des codes de récupération (`SMTP_FROM` requis si `SMTP_HOST`) |
+| `POSTGRES_PASSWORD` | non | `postgres` | Mot de passe Postgres pour Docker Compose |
+| `SEED_DEMO_PASSWORD` | non | `DemoPassword1` | Mot de passe des comptes démo (seed, dev uniquement) |
 
-Backend:
+### Mobile (`apps/mobile/.env.example`)
+
+| Variable | Rôle |
+| --- | --- |
+| `EXPO_PUBLIC_API_URL` | URL de l'API. En dev, défaut `http://localhost:18080` (iOS/web) ou `http://10.0.2.2:18080` (émulateur Android). **Obligatoire pour un build de production.** Aucune valeur secrète ne doit être placée côté app. |
+
+## Base de données, migrations et seed
+
+### Schéma
+`users`, `sessions`, `password_reset_tokens`, `profiles`, `preferences`, `photos`, `interests`, `user_interests`, `swipes`, `matches`, `match_members`, `messages`, `blocks`, `reports`, `notifications`.
+
+- Un **match est la conversation** (relation 1–1) : `match_members` porte l'état par participant (curseur de lecture, masquage local), ce qui évite une table `conversations` redondante.
+- Contraintes : unicité `(swiper_id, target_id)` sur les swipes, paire canonique `user_a_id < user_b_id` unique sur les matchs, `CHECK` sur les genres, âges (18–99), distances, longueurs de texte, cohérence lat/lng, ordre des photos `UNIQUE (user_id, position) DEFERRABLE`.
+- Suppression cohérente : toutes les données personnelles sont en `ON DELETE CASCADE` ; les signalements émis par un compte supprimé sont conservés anonymisés (`SET NULL`) pour la modération.
+- Index : `users.email`, recherche de découverte `(gender, birthdate)` partiel, position, `swipes (target_id) WHERE like`, `messages (match_id, created_at DESC, id DESC)`, `notifications (user_id, created_at DESC)`, `match_members (user_id)`, `blocks (blocked_id)`, `reports (reported_id, status)`…
+
+### Migrations
+Fichiers SQL embarqués dans `services/api/internal/platform/db/migrations`, appliqués au démarrage de l'API, chacun dans une transaction, suivis dans `schema_migrations`, sérialisés par un verrou consultatif (plusieurs réplicas peuvent démarrer en même temps). Pour en ajouter une : créer `003_ma_migration.sql` — ne jamais modifier une migration déjà déployée.
+
+> Ce schéma remplace celui de l'ancien boilerplate : utilisez une base neuve (`docker compose down -v` supprime l'ancien volume local).
+
+### Seed (données de démonstration)
 
 ```bash
 cd services/api
-go test ./...
-go build ./cmd/api
+go run ./cmd/seed                          # 24 profils démo autour de Paris
+go run ./cmd/seed -like vous@exemple.com   # la moitié d'entre eux vous ont déjà liké → matchs immédiats
+go run ./cmd/seed -purge                   # supprime tous les profils démo
+SEED_LAT=45.76 SEED_LNG=4.83 go run ./cmd/seed   # autour d'une autre ville
 ```
 
-Mobile:
+Garde-fous : refus d'exécution si `APP_ENV=production`, e-mails en `@meetsme.invalid` (domaine réservé), comptes marqués `is_demo` affichés avec un badge **« Profil démo »**, photos synthétiques (formes abstraites, aucun visage réel). Ré-exécuter le seed remplace les profils démo précédents.
+
+## Tests et qualité
+
+| Commande | Couverture |
+| --- | --- |
+| `cd services/api && gofmt -l . && go vet ./...` | Formatage et analyse statique Go |
+| `cd services/api && go test ./...` | Tests unitaires : règles de profil (âge, validation, arrondi de position, distance approximative), classement de la découverte, mots de passe / e-mails / codes, traitement d'image, URLs signées, rate limiter, hub temps réel |
+| `DATABASE_URL_TEST=postgres://…/app_test go test ./...` | **+ intégration HTTP sur Postgres réel** : auth complète, récupération de compte, profils/confidentialité, photos (types dangereux, limites, ordre, URLs signées), parcours critique inscription → découverte → like → match → chat temps réel → lu → notifications, blocage/signalement/auto-masquage, suppression de compte et de toutes les données, likes mutuels simultanés (exactement un match), rate limiting. ⚠️ La suite **supprime et recrée** le schéma de cette base : base jetable uniquement |
+| `cd apps/mobile && npm run typecheck` | TypeScript strict |
+| `npm run lint` / `npm run format:check` | ESLint (0 avertissement) / Prettier |
+| `npm test` | Tests unitaires des règles front (validation, âge, formats, accusés de lecture) |
+| `npm run e2e:web` | **E2E Playwright** sur le build web : inscription → onboarding complet (upload photo, géolocalisation) → découverte → like → match → message → réponse reçue en temps réel → listes matchs/notifications → suppression du compte |
+
+Lancer l'E2E en local :
 
 ```bash
+# API sur :18080 avec ALLOWED_ORIGINS=http://localhost:8081, puis :
 cd apps/mobile
-npx tsc --noEmit
-npx expo export --platform android --output-dir .expo-audit
+EXPO_PUBLIC_API_URL=http://localhost:18080 npm run build:web
+python3 -m http.server 8081 --directory dist &
+npm run e2e:web        # captures d'écran dans e2e/artifacts/
 ```
 
-Repository-wide QA:
+## Build et déploiement
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
-```
+- **API** : `docker build -t meetsme-api ./services/api`. L'image contient `./api` (serveur) et `./seed`, tourne en utilisateur non-root et attend un volume sur `/app/data` pour les photos. Arrêt gracieux sur `SIGTERM`.
+- **Production** : `APP_ENV=production`, `JWT_SECRET` fort et unique, Postgres managé avec sauvegardes, `UPLOAD_DIR` sur un volume persistant (ou implémentation S3 de l'interface `storage.Storage`), TLS terminé par un reverse proxy déclaré dans `TRUSTED_PROXIES`, `ALLOWED_ORIGINS` limité au domaine du client web, SMTP configuré pour la récupération de compte.
+- **Mobile** : `EXPO_PUBLIC_API_URL=https://api.votre-domaine npx eas build` (iOS/Android, après `eas init`) ; web : `npm run build:web` puis servir `dist/` en statique.
+- **Mise à l'échelle** : l'API est sans état sauf (1) le hub WebSocket et (2) les compteurs de rate limiting, tous deux en mémoire par instance. Avec plusieurs réplicas : sessions collantes pour `/realtime` ou broker partagé (Postgres `LISTEN/NOTIFY`, Redis) derrière l'interface `realtime.Publisher` ; les clients se resynchronisent en REST à chaque reconnexion, aucun message n'est perdu.
 
-## Stripe Billing And MCP
+## Référence de l'API
 
-Backend billing is already wired for:
-- `POST /billing/checkout`
-- `GET /billing/subscription`
-- `POST /billing/webhook`
+Toutes les routes (sauf mention) exigent `Authorization: Bearer <accessToken>`. Erreurs : `{"error": "...", "code": "..."}` avec un code stable.
 
-Required environment variables for a live Stripe flow:
-- `STRIPE_SECRET_KEY`
-- `STRIPE_WEBHOOK_SECRET`
-- `STRIPE_PRICE_ID`
-- `APP_BASE_URL`
+| Méthode | Route | Description |
+| --- | --- | --- |
+| GET | `/health` | Santé (public) |
+| POST | `/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout` | Session (public) |
+| POST | `/auth/password/forgot`, `/auth/password/reset` | Récupération par code e-mail (public) |
+| GET / DELETE | `/me` | Compte courant / suppression (mot de passe requis) |
+| GET | `/interests` | Catalogue des centres d'intérêt |
+| GET / PUT | `/me/profile` | Mon profil (404 tant qu'il n'est pas créé) / création-modification |
+| PUT | `/me/preferences`, `/me/privacy` | Préférences de rencontre, confidentialité |
+| PUT / DELETE | `/me/location` | Position (arrondie ~1 km) / suppression |
+| GET / POST | `/me/photos` | Liste / ajout (multipart, champ `photo`) |
+| PUT / DELETE | `/me/photos/:id` | Remplacement / suppression |
+| PUT | `/me/photos/order` | Réordonner (`photoIds`) — la première est la principale |
+| GET | `/media/photos/:file?exp&sig` | Photo via URL signée (publique mais non devinable, expirante) |
+| GET | `/profiles/:userId` | Profil public (si visible ou matché, jamais si bloqué) |
+| GET | `/discovery?limit=` | Prochains profils compatibles, classés |
+| POST | `/swipes` | `{targetUserId, action: like\|pass}` → `{matched, match}` |
+| GET / DELETE | `/matches`, `/matches/:id` | Conversations (pagination `limit/offset`) / annuler le match |
+| GET / POST | `/matches/:id/messages` | Historique (`before=<messageId>`) / envoi |
+| POST | `/matches/:id/read`, `/matches/:id/hide` | Marquer lu / supprimer la conversation de son côté |
+| GET / POST / DELETE | `/blocks`, `/blocks/:userId` | Personnes bloquées |
+| POST | `/reports` | Signalement (`fake_profile`, `inappropriate_content`, `harassment`, `spam`, `underage`, `other`) |
+| GET / POST | `/notifications`, `/notifications/:id/read`, `/notifications/read-all` | Notifications |
+| POST / GET | `/realtime/ticket`, `/realtime?ticket=` | Ticket WebSocket à usage unique (30 s) / connexion |
 
-`APP_BASE_URL` should be the public URL that Stripe redirects back to after checkout. In local Docker runs, `http://localhost:18080` is fine for backend verification. For device testing or hosted environments, use a reachable public or LAN URL instead.
+Événements temps réel : `message.created`, `match.read`, `match.created`, `match.removed`, `notification.created`.
 
-Codex MCP Stripe reference config is stored in [config.toml](.codex/config.toml). The shared Codex config on this machine now also includes:
+## Sécurité et vie privée
 
-```toml
-[mcp_servers.stripe]
-url = "https://mcp.stripe.com"
-```
+- **Authentification** : JWT HS256 de 15 min (algorithme et expiration vérifiés), session vérifiée en base à chaque requête (déconnexion, réinitialisation et suppression effectives immédiatement), refresh tokens de 30 jours hachés (SHA-256) et rotatifs, protection contre la réutilisation concurrente, comparaison bcrypt à temps constant même pour un e-mail inconnu (pas d'énumération).
+- **Récupération** : code de 8 caractères (~40 bits) haché par HMAC, valable 30 min, usage unique, invalidé après 5 essais, toutes les sessions révoquées après changement ; réponse identique que le compte existe ou non.
+- **Autorisations côté serveur** : un message n'est lisible/écrivable que par les deux membres du match (sinon 404) ; un like n'est accepté que vers un profil réellement éligible (préférences mutuelles, visibilité, non bloqué) ; les matchs ne sont créés que par le serveur, dans une transaction verrouillée par paire.
+- **Localisation** : coordonnées arrondies à ~1 km avant stockage, jamais renvoyées ; distance affichée arrondie (minimum « moins de 2 km », puis paliers de 5 km au-delà de 10 km) ; option pour la masquer ; suppression possible.
+- **Photos** : type déterminé par le contenu (JPEG/PNG uniquement), 10 Mo max, contrôle des dimensions avant décodage (anti « decompression bomb »), ré-encodage complet en JPEG (EXIF/GPS supprimés, fichiers polyglottes neutralisés), noms de fichiers aléatoires, chemins validés (aucune traversée), accès uniquement par URL signée HMAC expirante.
+- **Abus** : rate limiting par IP (inscription/connexion/récupération) et par utilisateur (swipes, messages, uploads, signalements, écritures), taille des requêtes limitée, `X-Forwarded-For` accepté seulement depuis des proxies déclarés, en-têtes de sécurité HTTP.
+- **Modération** : blocage bidirectionnel immédiat (match et conversation supprimés), signalement confidentiel qui bloque aussi, masquage automatique de la découverte après 3 signalements distincts (table `reports` prête pour une revue humaine).
+- **Données** : suppression de compte = suppression de toutes les données personnelles et des fichiers photo ; mots de passe jamais stockés en clair ; aucun secret dans l'app ; jetons dans le trousseau sécurisé (iOS/Android), en mémoire uniquement sur le web.
 
-## How To Add New Features
+## Décisions techniques et produit
 
-Use the existing vertical-slice pattern and keep naming generic.
-
-### Backend
-1. Add or update a migration in `services/api/internal/platform/db/migrations`.
-2. Create a new feature folder under `services/api/internal/features/<feature>`.
-3. Implement `model.go`, `repository.go`, `service.go`, `handler.go`, and `routes.go`.
-4. Keep SQL in repositories and HTTP concerns in handlers.
-5. Register the feature in `services/api/cmd/api/main.go`.
-6. Add tests before expanding the public API surface.
-
-Current SaaS-oriented backend foundations include:
-- organizations for tenant identity
-- sessions for refresh-token lifecycle
-- subscriptions for billing state
-- billing endpoints for Stripe checkout and webhook flows
-
-### Frontend
-1. Add API client functions in `apps/mobile/src/api`.
-2. Add or extend screens in `apps/mobile/src/screens`.
-3. Extract reusable UI into `apps/mobile/src/shared/ui`.
-4. Keep layout concerns in `shared/layout` and stateful feedback in `shared/feedback`.
-5. Keep tokens and storage concerns centralized in `theme` and `store`.
-6. Re-run TypeScript and smoke checks after changes.
-
-## Additional Documentation
-
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- [CHANGELOG.md](CHANGELOG.md)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-
+- **Conserver la stack du boilerplate** (Go/Gin/pgx, Expo/React Query) : elle était saine. Les modules génériques sans rapport (posts, commentaires, facturation Stripe, organisations, métadonnées de fichiers) ont été retirés — l'application est gratuite, la facturation n'avait plus de raison d'être.
+- **Gratuité sans compromis** : aucune limite de likes, la liste « qui m'a liké » n'est pas un levier payant ; les personnes qui vous ont déjà liké sont simplement proposées en priorité, ce qui crée des matchs.
+- **Classement transparent** (`matching/ranking.go`) : like reçu > centres d'intérêt communs > activité récente > proximité. Derrière l'interface `Ranker`, il peut être remplacé sans toucher au SQL ni à l'API.
+- **Date de naissance non modifiable** après création (évite de contourner la majorité) ; seul l'âge est affiché.
+- **Genres** : femme, homme, non-binaire ; préférences multiples ; compatibilité vérifiée dans les deux sens (genre et âge).
+- **Localisation facultative** : sans position, les profils restent proposés (sans distance) ; avec position des deux côtés, la distance maximale s'applique.
+- **Passer est définitif** et l'annulation d'un match aussi : un profil traité n'est jamais reproposé (exigence produit), ce qui protège aussi contre l'insistance.
+- **Notifications** : en base + temps réel (in-app). Pour les messages, seule la première non lue génère une notification (anti-spam). Les notifications push système (APNs/FCM via Expo) ne sont pas activées : elles nécessitent des identifiants de projet EAS ; le flux d'événements serveur est prêt à les alimenter.
+- **WebSocket avec ticket** à usage unique plutôt que le JWT dans l'URL (qui finirait dans les logs).
+- **Swipe sans dépendance native** (Animated + PanResponder) : fonctionne sur iOS, Android et web ; boutons équivalents pour l'accessibilité.
+- **E2E sur le build web** : exécutable en CI sans émulateur, il couvre le vrai code de l'app (mêmes écrans, même client API).

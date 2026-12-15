@@ -1,30 +1,22 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Meetsme
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is **Meetsme**, a free dating application (Go API + Expo app)
+built on the former `go-react-saas` boilerplate.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
-
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
-
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
-- chat
+Meetsme is a 100% free dating app: no subscription, no paywall, no paid boost,
+no artificial like limit, no mandatory ads. Core modules:
+- auth (incl. account recovery and deletion)
+- profiles (preferences, privacy, approximate location, interests)
+- photos
+- matching (discovery, swipes, matches)
+- chat (realtime)
+- safety (blocks, reports)
 - notifications
-- files
 
 ---
 
@@ -62,15 +54,17 @@ Target structure:
   - `db/`
   - `middleware/`
   - `logger/`
-  - `errors/`
+  - `handlers/` (health)
+  - `httpx/`, `ratelimit/`, `storage/`, `media/`, `imaging/`, `realtime/`, `mailer/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
+  - `realtime/` (WebSocket endpoint only)
 
 Each feature should contain:
 - `handler.go`
@@ -113,10 +107,16 @@ User input:
 
 Secrets:
 - Never hardcode secrets
-- Expected environment variables:
+- Expected environment variables (see `.env.example`):
   - `DATABASE_URL`
   - `JWT_SECRET`
   - `PORT` (default `8080`)
+  - optional: `APP_ENV`, `UPLOAD_DIR`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`, `SMTP_*`
+
+Privacy:
+- Never return coordinates, emails or birthdates of other members
+- Store coordinates rounded (~1 km) and expose approximate distances only
+- Photos are re-encoded server-side and served through signed URLs only
 
 ---
 
@@ -130,12 +130,12 @@ Secrets:
 
 Required indexes:
 - `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
-- `conversation_participants (conversation_id, user_id)`
-- `messages (conversation_id, created_at)`
+- `profiles (gender, birthdate)` (partial, discovery)
+- `swipes (swiper_id, target_id)` (PK) and `swipes (target_id) WHERE like`
+- `matches (user_a_id, user_b_id)` unique, `match_members (user_id)`
+- `messages (match_id, created_at, id)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `blocks (blocked_id)`, `reports (reported_id, status)`
 
 ---
 
@@ -143,20 +143,21 @@ Required indexes:
 
 Before any backend delivery:
 
-- `gofmt ./...`
-- `go test ./...`
+- `gofmt -l .` (must print nothing) and `go vet ./...`
+- `go test ./...` (with `DATABASE_URL_TEST` pointing to a disposable DB for integration tests)
 - `go build ./cmd/api`
-- Frontend/API changes must also keep `npm ci` and `npx tsc --noEmit` healthy in `apps/mobile`
+- Frontend/API changes must also keep `npm ci`, `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test` healthy in `apps/mobile`
+- Flow changes: `npm run e2e:web` (see README)
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/main_integration_test.go`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth lifecycle and password recovery
+- Profiles, preferences, privacy, location
+- Photos (validation, limits, order, signed media)
+- Critical journey: discovery → like → match → realtime chat → read → notifications
+- Blocks, reports, account deletion, concurrent mutual likes, rate limiting
 
 ---
 
@@ -171,16 +172,15 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
-  - mobile API fallback
-  - startup scripts
+  - `docker-compose.yml`
+  - mobile API fallback (`apps/mobile/src/api/client.ts`)
+  - startup scripts (`apps/mobile/scripts/start-phone.js`)
   - README
 - A frontend is only "ready" after a real smoke test:
-  - register
-  - login
-  - users load
-  - posts load
-  - chat send/read
+  - register / login
+  - onboarding (profile, preferences, photo)
+  - discovery loads, like / pass
+  - match, chat send/read in realtime
   - notifications read flow
 
 ---
@@ -207,7 +207,7 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Adding paid features, paywalls or artificial limits (the product is free)
 
 ---
 
