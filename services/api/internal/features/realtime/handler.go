@@ -5,6 +5,7 @@ package realtime
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"time"
 
 	"example.com/api/internal/platform/httpx"
@@ -29,7 +30,21 @@ type Handler struct {
 // Native clients send no Origin header; authentication relies on the
 // single-use ticket, which a cross-site page cannot obtain.
 func NewHandler(hub *platformrt.Hub, tickets *platformrt.Tickets, allowedOrigins []string) *Handler {
-	return &Handler{hub: hub, tickets: tickets, allowedOrigins: allowedOrigins}
+	return &Handler{hub: hub, tickets: tickets, allowedOrigins: originHosts(allowedOrigins)}
+}
+
+// originHosts converts "https://app.example.com" origins into the host
+// patterns expected by websocket.AcceptOptions.OriginPatterns.
+func originHosts(origins []string) []string {
+	out := make([]string, 0, len(origins))
+	for _, origin := range origins {
+		if u, err := url.Parse(origin); err == nil && u.Host != "" {
+			out = append(out, u.Host)
+		} else if origin != "" {
+			out = append(out, origin)
+		}
+	}
+	return out
 }
 
 // Ticket issues a short-lived, single-use ticket for opening the socket.
