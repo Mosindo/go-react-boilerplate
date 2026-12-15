@@ -34,6 +34,9 @@ const (
 // Publisher is what features depend on.
 type Publisher interface {
 	Publish(userID string, event Event)
+	// DisconnectUser closes every live connection of the user (password
+	// reset, account deletion).
+	DisconnectUser(userID string)
 }
 
 // Client is one live connection.
@@ -118,6 +121,15 @@ func (h *Hub) Publish(userID string, event Event) {
 	}
 }
 
+func (h *Hub) DisconnectUser(userID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients[userID] {
+		client.close()
+	}
+	delete(h.clients, userID)
+}
+
 // ConnectionCount is used by tests and diagnostics.
 func (h *Hub) ConnectionCount(userID string) int {
 	h.mu.RLock()
@@ -136,6 +148,7 @@ type Tickets struct {
 
 type ticketEntry struct {
 	userID    string
+	sessionID string
 	expiresAt time.Time
 }
 
@@ -143,7 +156,7 @@ func NewTickets(ttl time.Duration) *Tickets {
 	return &Tickets{entries: make(map[string]ticketEntry), ttl: ttl, now: time.Now}
 }
 
-func (t *Tickets) Issue(userID string) (string, error) {
+func (t *Tickets) Issue(userID, sessionID string) (string, error) {
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -157,23 +170,23 @@ func (t *Tickets) Issue(userID string) (string, error) {
 			delete(t.entries, k)
 		}
 	}
-	t.entries[ticket] = ticketEntry{userID: userID, expiresAt: now.Add(t.ttl)}
+	t.entries[ticket] = ticketEntry{userID: userID, sessionID: sessionID, expiresAt: now.Add(t.ttl)}
 	return ticket, nil
 }
 
-// Redeem consumes ticket and returns the user it was issued for.
-func (t *Tickets) Redeem(ticket string) (string, bool) {
+// Redeem consumes ticket and returns the user and session it was issued for.
+func (t *Tickets) Redeem(ticket string) (userID, sessionID string, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	entry, ok := t.entries[ticket]
-	if !ok {
-		return "", false
+	entry, found := t.entries[ticket]
+	if !found {
+		return "", "", false
 	}
 	delete(t.entries, ticket)
 	if t.now().After(entry.expiresAt) {
-		return "", false
+		return "", "", false
 	}
-	return entry.userID, true
+	return entry.userID, entry.sessionID, true
 }
 
 // TTL returns the ticket lifetime.

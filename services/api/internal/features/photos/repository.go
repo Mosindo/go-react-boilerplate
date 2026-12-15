@@ -9,6 +9,9 @@ import (
 )
 
 type Repository interface {
+	// CanAdd is a cheap pre-check (profile exists, below the cap) done before
+	// decoding an upload. Add re-checks it under lock.
+	CanAdd(ctx context.Context, userID string) error
 	List(ctx context.Context, userID string) ([]Photo, error)
 	Add(ctx context.Context, userID string, p NewPhoto) (Photo, error)
 	Replace(ctx context.Context, userID, photoID string, p NewPhoto) (oldKey string, err error)
@@ -22,6 +25,25 @@ type PGRepository struct {
 
 func NewPGRepository(db *pgxpool.Pool) *PGRepository {
 	return &PGRepository{db: db}
+}
+
+func (r *PGRepository) CanAdd(ctx context.Context, userID string) error {
+	var hasProfile bool
+	var count int
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM profiles WHERE user_id = $1),
+		       (SELECT COUNT(*) FROM photos WHERE user_id = $1)
+	`, userID).Scan(&hasProfile, &count)
+	if err != nil {
+		return err
+	}
+	if !hasProfile {
+		return ErrProfileRequired
+	}
+	if count >= MaxPhotos {
+		return ErrTooManyPhotos
+	}
+	return nil
 }
 
 func (r *PGRepository) List(ctx context.Context, userID string) ([]Photo, error) {

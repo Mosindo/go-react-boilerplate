@@ -74,6 +74,17 @@ func TestProcessRejectsTinyAndOversized(t *testing.T) {
 	}
 }
 
+func TestProcessRejects16BitPNG(t *testing.T) {
+	img := image.NewNRGBA64(image.Rect(0, 0, 300, 300))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Process(&buf); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("expected 16-bit png rejected, got %v", err)
+	}
+}
+
 func TestProcessRejectsTruncatedImage(t *testing.T) {
 	data := encodePNG(t, 300, 300)
 	if _, err := Process(bytes.NewReader(data[:len(data)/2])); !errors.Is(err, ErrInvalidImage) {

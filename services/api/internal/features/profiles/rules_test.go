@@ -120,6 +120,19 @@ func TestValidatePreferences(t *testing.T) {
 	}
 }
 
+func TestPairJitterIsBoundedAndStable(t *testing.T) {
+	a := PairJitterKm("viewer", "target")
+	if a != PairJitterKm("viewer", "target") {
+		t.Fatal("jitter must be stable")
+	}
+	for i := 0; i < 200; i++ {
+		j := PairJitterKm("viewer", string(rune('a'+i%26))+strings.Repeat("x", i))
+		if j < -0.9 || j > 0.9 {
+			t.Fatalf("jitter out of range: %v", j)
+		}
+	}
+}
+
 func TestRoundCoordinatesAndDistance(t *testing.T) {
 	lat, lng, err := RoundCoordinates(48.856613, 2.352222)
 	if err != nil || lat != 48.86 || lng != 2.35 {

@@ -47,6 +47,9 @@ func (s *Service) store(ctx context.Context, r io.Reader) (NewPhoto, error) {
 }
 
 func (s *Service) Upload(ctx context.Context, userID string, r io.Reader) ([]Photo, error) {
+	if err := s.repo.CanAdd(ctx, userID); err != nil {
+		return nil, err
+	}
 	np, err := s.store(ctx, r)
 	if err != nil {
 		return nil, err

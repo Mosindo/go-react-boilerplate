@@ -113,7 +113,7 @@ func setupRouter(d deps) (*gin.Engine, error) {
 	r.Use(middleware.RequestStart())
 	r.Use(middleware.RequestMetrics())
 	r.Use(middleware.RequestLogger())
-	r.Use(middleware.BodyLimit(1 << 20))
+	r.Use(middleware.BodyLimit(1<<20, "/me/photos"))
 	// Coarse per-IP ceiling (generous: mobile carriers share IPs behind NAT);
 	// sensitive routes have their own tighter per-user or per-IP budgets.
 	r.Use(ratelimit.Middleware(ratelimit.New(600, 50*time.Millisecond), "global", ratelimit.ByIP))
@@ -146,7 +146,8 @@ func setupRouter(d deps) (*gin.Engine, error) {
 		RecoveryLimit: limit("recovery", 5, time.Minute, ratelimit.ByIP),
 	})
 	profiles.RegisterRoutes(r, profiles.NewHandler(profilesService), requireUser,
-		limit("profile-write", 30, 2*time.Second, ratelimit.ByUser))
+		limit("profile-write", 30, 2*time.Second, ratelimit.ByUser),
+		limit("location", 4, 30*time.Minute, ratelimit.ByUser))
 	photos.RegisterRoutes(r, photos.NewHandler(photosService), requireUser,
 		limit("photo-upload", 12, 5*time.Second, ratelimit.ByUser))
 	matching.RegisterRoutes(r, matching.NewHandler(matchingService), requireUser,
@@ -156,7 +157,7 @@ func setupRouter(d deps) (*gin.Engine, error) {
 	safety.RegisterRoutes(r, safety.NewHandler(safetyService), requireUser,
 		limit("report", 5, 6*time.Minute, ratelimit.ByUser))
 	notifications.RegisterRoutes(r, notifications.NewHandler(notificationsService), requireUser)
-	realtimefeature.RegisterRoutes(r, realtimefeature.NewHandler(d.hub, tickets, d.cfg.AllowedOrigins), requireUser)
+	realtimefeature.RegisterRoutes(r, realtimefeature.NewHandler(d.hub, tickets, authService, d.cfg.AllowedOrigins), requireUser)
 
 	return r, nil
 }

@@ -27,6 +27,12 @@ func NewPGRepository(db *pgxpool.Pool) *PGRepository {
 }
 
 func block(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) (string, error) {
+	// Same pair lock as matching.RecordSwipe: serializes block vs. like.
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended(LEAST($1::text, $2::text) || ':' || GREATEST($1::text, $2::text), 0))
+	`, blockerID, blockedID); err != nil {
+		return "", err
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1, $2)
 		ON CONFLICT (blocker_id, blocked_id) DO NOTHING
@@ -125,7 +131,20 @@ func (r *PGRepository) Report(ctx context.Context, reporterID, reportedID, reaso
 		UPDATE profiles SET moderation_status = 'flagged'
 		WHERE user_id = $1
 		  AND moderation_status = 'ok'
-		  AND (SELECT COUNT(DISTINCT reporter_id) FROM reports WHERE reported_id = $1 AND status = 'open') >= $2
+		  AND (
+			-- Only credible reporters count: a complete profile and a real
+			-- interaction with the reported person (a swipe either way).
+			SELECT COUNT(DISTINCT r.reporter_id)
+			FROM reports r
+			WHERE r.reported_id = $1 AND r.status = 'open'
+			  AND EXISTS (SELECT 1 FROM photos ph WHERE ph.user_id = r.reporter_id)
+			  AND EXISTS (SELECT 1 FROM preferences pr WHERE pr.user_id = r.reporter_id)
+			  AND EXISTS (
+				SELECT 1 FROM swipes s
+				WHERE (s.swiper_id = r.reporter_id AND s.target_id = $1)
+				   OR (s.swiper_id = $1 AND s.target_id = r.reporter_id)
+			  )
+		  ) >= $2
 	`, reportedID, flagThreshold); err != nil {
 		return err
 	}

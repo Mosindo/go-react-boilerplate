@@ -141,6 +141,21 @@ func (r *PGRepository) RecordSwipe(ctx context.Context, swiperID, targetID, acti
 		return nil, err
 	}
 
+	// Re-check blocks under the pair lock (safety.block takes the same lock),
+	// so a block racing with a like can never leave a match behind.
+	var blocked bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM blocks
+			WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)
+		)
+	`, swiperID, targetID).Scan(&blocked); err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, ErrTargetUnavailable
+	}
+
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO swipes (swiper_id, target_id, action)
 		VALUES ($1, $2, $3)

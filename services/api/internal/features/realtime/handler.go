@@ -20,17 +20,23 @@ const (
 	pingInterval = 25 * time.Second
 )
 
+// SessionValidator re-checks that the socket's session is still active.
+type SessionValidator interface {
+	ValidateSession(ctx context.Context, userID, sessionID string) (bool, error)
+}
+
 type Handler struct {
 	hub            *platformrt.Hub
 	tickets        *platformrt.Tickets
+	sessions       SessionValidator
 	allowedOrigins []string
 }
 
 // NewHandler: allowedOrigins restricts browser origins when configured.
 // Native clients send no Origin header; authentication relies on the
 // single-use ticket, which a cross-site page cannot obtain.
-func NewHandler(hub *platformrt.Hub, tickets *platformrt.Tickets, allowedOrigins []string) *Handler {
-	return &Handler{hub: hub, tickets: tickets, allowedOrigins: originHosts(allowedOrigins)}
+func NewHandler(hub *platformrt.Hub, tickets *platformrt.Tickets, sessions SessionValidator, allowedOrigins []string) *Handler {
+	return &Handler{hub: hub, tickets: tickets, sessions: sessions, allowedOrigins: originHosts(allowedOrigins)}
 }
 
 // originHosts converts "https://app.example.com" origins into the host
@@ -49,7 +55,7 @@ func originHosts(origins []string) []string {
 
 // Ticket issues a short-lived, single-use ticket for opening the socket.
 func (h *Handler) Ticket(c *gin.Context) {
-	ticket, err := h.tickets.Issue(httpx.UserID(c))
+	ticket, err := h.tickets.Issue(httpx.UserID(c), httpx.SessionID(c))
 	if err != nil {
 		httpx.HandleError(c, "realtime.ticket", err, nil)
 		return
@@ -60,7 +66,7 @@ func (h *Handler) Ticket(c *gin.Context) {
 
 // Connect upgrades the connection after redeeming the ticket.
 func (h *Handler) Connect(c *gin.Context) {
-	userID, ok := h.tickets.Redeem(c.Query("ticket"))
+	userID, sessionID, ok := h.tickets.Redeem(c.Query("ticket"))
 	if !ok {
 		httpx.Fail(c, http.StatusUnauthorized, "unauthorized", "invalid or expired ticket")
 		return
@@ -104,8 +110,16 @@ func (h *Handler) Connect(c *gin.Context) {
 				return
 			}
 		case <-ticker.C:
+			// A logged-out / revoked session must stop receiving events.
+			vctx, vcancel := context.WithTimeout(ctx, writeTimeout)
+			active, err := h.sessions.ValidateSession(vctx, userID, sessionID)
+			vcancel()
+			if err == nil && !active {
+				conn.Close(websocket.StatusPolicyViolation, "session ended")
+				return
+			}
 			pctx, cancel := context.WithTimeout(ctx, writeTimeout)
-			err := conn.Ping(pctx)
+			err = conn.Ping(pctx)
 			cancel()
 			if err != nil {
 				return

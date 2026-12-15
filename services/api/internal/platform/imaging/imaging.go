@@ -15,6 +15,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"time"
 )
 
 var (
@@ -23,11 +24,16 @@ var (
 	ErrInvalidImage     = errors.New("invalid image")
 	ErrDimensionsTooBig = errors.New("image dimensions too large")
 	ErrTooSmall         = errors.New("image too small")
+	ErrBusy             = errors.New("image processing busy")
 )
+
+// decodeSlots bounds concurrent full decodes server-wide: each one can need
+// a few hundred MB at the maximum resolution.
+var decodeSlots = make(chan struct{}, 4)
 
 const (
 	MaxUploadBytes = 10 << 20 // 10 MiB raw upload
-	MaxPixels      = 40_000_000
+	MaxPixels      = 16_000_000
 	MinEdge        = 200
 	MaxStoredEdge  = 1600
 	jpegQuality    = 85
@@ -75,6 +81,18 @@ func Process(r io.Reader) (Result, error) {
 	}
 	if cfg.Width < MinEdge || cfg.Height < MinEdge {
 		return Result{}, ErrTooSmall
+	}
+	// 16-bit images double the decode cost and are never needed for photos.
+	switch cfg.ColorModel {
+	case color.RGBA64Model, color.NRGBA64Model, color.Gray16Model, color.Alpha16Model:
+		return Result{}, ErrUnsupportedType
+	}
+
+	select {
+	case decodeSlots <- struct{}{}:
+		defer func() { <-decodeSlots }()
+	case <-time.After(15 * time.Second):
+		return Result{}, ErrBusy
 	}
 
 	img, err := decode(bytes.NewReader(raw))

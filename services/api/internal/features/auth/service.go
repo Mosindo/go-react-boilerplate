@@ -272,6 +272,7 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		}
 		return err
 	}
+	s.publisher.DisconnectUser(stored.User.ID)
 	return nil
 }
 
@@ -295,6 +296,7 @@ func (s *Service) DeleteAccount(ctx context.Context, userID, password string) er
 		}
 		return err
 	}
+	s.publisher.DisconnectUser(userID)
 	for _, key := range deleted.StorageKeys {
 		if err := s.storage.Delete(ctx, key); err != nil {
 			log.Printf(`{"event":"account_delete_storage_error","key":%q,"error":%q}`, key, err.Error())

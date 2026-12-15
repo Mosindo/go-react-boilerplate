@@ -42,6 +42,15 @@ func (r *PGRepository) Membership(ctx context.Context, userID, matchID string) (
 }
 
 func (r *PGRepository) ListMessages(ctx context.Context, matchID string, after *time.Time, beforeID string, limit int) ([]Message, error) {
+	if beforeID != "" {
+		var exists bool
+		if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND match_id = $2)`, beforeID, matchID).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrInvalidCursor
+		}
+	}
 	rows, err := r.db.Query(ctx, `
 		SELECT m.id, m.match_id, m.sender_id, m.body, m.created_at
 		FROM messages m

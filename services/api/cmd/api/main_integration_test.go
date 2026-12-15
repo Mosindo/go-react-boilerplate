@@ -526,6 +526,11 @@ func TestBlockAndReport(t *testing.T) {
 
 	// Reports: validation, dedup, implicit block, auto-flag after 3 reporters.
 	target := env.onboard(profileSpec{name: "Suspect", gender: "man", interestedIn: []string{"woman"}, lat: lat, lng: lng})
+	// Only reporters who actually interacted with the person count towards
+	// auto-flagging, so throwaway accounts cannot hide someone.
+	throwaway := env.register("throwaway")
+	throwaway.expect(throwaway.do(http.MethodPost, "/reports", map[string]string{"userId": target.userID, "reason": "spam"}), http.StatusCreated)
+	zoe.expect(zoe.do(http.MethodPost, "/swipes", map[string]string{"targetUserId": target.userID, "action": "pass"}), http.StatusCreated)
 	zoe.expect(zoe.do(http.MethodPost, "/reports", map[string]string{"userId": target.userID, "reason": "because"}), http.StatusBadRequest)
 	zoe.expect(zoe.do(http.MethodPost, "/reports", map[string]string{"userId": target.userID, "reason": "fake_profile", "details": "photos volées"}), http.StatusCreated)
 	zoe.expect(zoe.do(http.MethodPost, "/reports", map[string]string{"userId": target.userID, "reason": "spam"}), http.StatusConflict)
@@ -537,6 +542,15 @@ func TestBlockAndReport(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		r := env.onboard(profileSpec{name: fmt.Sprintf("Rapporteuse%c", 'A'+i), gender: "woman", interestedIn: []string{"man"}, lat: lat, lng: lng})
+		r.expect(r.do(http.MethodPost, "/swipes", map[string]string{"targetUserId": target.userID, "action": "pass"}), http.StatusCreated)
+		if i == 0 {
+			r.expect(r.do(http.MethodPost, "/reports", map[string]string{"userId": target.userID, "reason": "harassment"}), http.StatusCreated)
+			// 1 throwaway + 2 credible reporters: still visible.
+			if !containsUser(watcher.expect(watcher.do(http.MethodGet, "/discovery?limit=30", nil), http.StatusOK).list("profiles"), "userId", target.userID) {
+				t.Fatal("reports from accounts without interaction must not count")
+			}
+			continue
+		}
 		r.expect(r.do(http.MethodPost, "/reports", map[string]string{"userId": target.userID, "reason": "harassment"}), http.StatusCreated)
 	}
 	if containsUser(watcher.expect(watcher.do(http.MethodGet, "/discovery?limit=30", nil), http.StatusOK).list("profiles"), "userId", target.userID) {
@@ -633,6 +647,29 @@ func TestConcurrentMutualLikes(t *testing.T) {
 		if count != 1 || matched != 1 {
 			t.Fatalf("pair %d: expected exactly one match, got rows=%d matchedResponses=%d", i, count, matched)
 		}
+	}
+}
+
+func TestBodyLimitCannotBeBypassedWithMultipartHeader(t *testing.T) {
+	env := newTestEnv(t)
+	c := env.anonymous()
+	big := strings.NewReader(`{"email":"a@b.co","password":"` + strings.Repeat("x", 3<<20) + `"}`)
+	req, _ := http.NewRequest(http.MethodPost, env.server.URL+"/auth/login", big)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	if res := c.send(req); res.status != http.StatusBadRequest && res.status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected the oversized body to be rejected, got %d: %s", res.status, res.raw)
+	}
+}
+
+func TestInvalidChatCursor(t *testing.T) {
+	env := newTestEnv(t)
+	a := env.onboard(profileSpec{name: "Cura", gender: "woman", interestedIn: []string{"man"}, lat: -60, lng: -60})
+	b := env.onboard(profileSpec{name: "Curb", gender: "man", interestedIn: []string{"woman"}, lat: -60, lng: -60})
+	a.expect(a.do(http.MethodPost, "/swipes", map[string]string{"targetUserId": b.userID, "action": "like"}), http.StatusCreated)
+	matchID := b.expect(b.do(http.MethodPost, "/swipes", map[string]string{"targetUserId": a.userID, "action": "like"}), http.StatusCreated).str("match", "id")
+	res := a.expect(a.do(http.MethodGet, "/matches/"+matchID+"/messages?before=00000000-0000-0000-0000-000000000000", nil), http.StatusBadRequest)
+	if res.str("code") != "invalid_cursor" {
+		t.Fatalf("unexpected %s", res.raw)
 	}
 }
 

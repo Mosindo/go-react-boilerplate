@@ -171,7 +171,7 @@ func (s *Service) Cards(ctx context.Context, viewerID string, userIDs []string) 
 			IsDemo:    c.IsDemo,
 		}
 		if c.ShowDistance && c.DistanceKm != nil {
-			d := ApproximateDistance(*c.DistanceKm)
+			d := ApproximateDistance(*c.DistanceKm + PairJitterKm(viewerID, c.UserID))
 			card.DistanceKm = &d
 		}
 		out = append(out, card)

@@ -31,6 +31,7 @@ var photoErrors = httpx.ErrorMapping{
 	imaging.ErrUnsupportedType:  {Status: http.StatusUnsupportedMediaType, Code: "unsupported_type", Message: "only JPEG and PNG photos are accepted"},
 	imaging.ErrInvalidImage:     {Status: http.StatusBadRequest, Code: "invalid_image", Message: "this file is not a valid image"},
 	imaging.ErrDimensionsTooBig: {Status: http.StatusBadRequest, Code: "image_too_big", Message: "image dimensions are too large"},
+	imaging.ErrBusy:             {Status: http.StatusServiceUnavailable, Code: "busy", Message: "server busy, please retry"},
 	imaging.ErrTooSmall:         {Status: http.StatusBadRequest, Code: "image_too_small", Message: "photos must be at least 200×200 pixels"},
 }
 

@@ -2,6 +2,7 @@ package profiles
 
 import (
 	"errors"
+	"hash/fnv"
 	"math"
 	"slices"
 	"strings"
@@ -166,6 +167,17 @@ func RoundCoordinates(lat, lng float64) (float64, float64, error) {
 		return 0, 0, ErrInvalidLocation
 	}
 	return math.Round(lat*coordinateFactor) / coordinateFactor, math.Round(lng*coordinateFactor) / coordinateFactor, nil
+}
+
+// PairJitterKm returns a stable offset in [-0.9, 0.9] km for a viewer/target
+// pair. Added before rounding, it blurs the bucket boundaries a trilateration
+// attempt would rely on, while staying constant so the UI does not flicker.
+func PairJitterKm(viewerID, targetID string) float64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(viewerID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(targetID))
+	return (float64(h.Sum64()%1801)/1000.0 - 0.9)
 }
 
 // ApproximateDistance turns an exact distance into a coarse, privacy-friendly
