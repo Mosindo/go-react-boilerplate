@@ -1,30 +1,29 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Meetsme
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is Meetsme, a 100% free dating app built on the former `go-react-saas` boilerplate (pivot explicitly requested by the founder).
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+Two people can create an account, build a profile with photos, discover profiles, like or pass,
+match when the interest is mutual, chat in real time, receive notifications, manage preferences
+and privacy, block or report someone, and delete their account.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+The product is free: no subscription, paywall, paid boost, artificial like limit or mandatory ads.
+Keep platform code (`internal/platform`, mobile `src/ui`, `src/api`) free of product-specific logic.
 
-Core reusable modules:
+Core modules:
 - auth
-- users
-- posts
-- comments
+- profiles
+- photos
+- discovery
+- matching
 - chat
+- safety (blocks, reports)
 - notifications
-- files
+- realtime
 
 ---
 
@@ -63,14 +62,17 @@ Target structure:
   - `middleware/`
   - `logger/`
   - `errors/`
+  - `httpx/`, `ratelimit/`, `geo/`, `media/`, `mailer/`, `realtime/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
+  - `matching/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
+  - `realtime/`
 
 Each feature should contain:
 - `handler.go`
@@ -129,13 +131,13 @@ Secrets:
 - Keep common API paths O(n) over page size
 
 Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
-- `conversation_participants (conversation_id, user_id)`
-- `messages (conversation_id, created_at)`
+- `users.email` (unique)
+- `swipes (swiper_id, target_id)` (primary key) and reverse likes `(target_id, swiper_id)`
+- `matches (user_a_id | user_b_id, last_activity_at)`
+- `messages (match_id, created_at)` and unread `(recipient_id, match_id)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)`
+- `blocks (blocked_id, blocker_id)`
 
 ---
 
@@ -150,13 +152,14 @@ Before any backend delivery:
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/cmd/api/integration_test.go`, needs `DATABASE_URL_TEST`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth (`/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/password/*`, `/me`)
+- Profiles and photos (`/profile/me`, `/profile/me/photos`, `/media/photos/:id`)
+- Discovery and matching (`/discovery`, `/swipes`, `/matches`)
+- Chat (`/matches/:matchId/messages`, `/matches/:matchId/read`) and permissions
+- Safety (`/blocks`, `/reports`), notifications (`/notifications`), realtime (`/realtime`)
+- Full gate: `./scripts/qa.sh`; E2E: `apps/mobile/e2e/api-smoke.js`, `apps/mobile/e2e/web-critical-flow.js`
 
 ---
 
@@ -170,17 +173,17 @@ Mandatory rules to avoid recurring environment issues:
   - `docker compose ps`
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
-- If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
-  - mobile API fallback
-  - startup scripts
+- If a conflict is detected, change the Docker host port (`API_HOST_PORT` in `.env`) and align:
+  - `docker-compose.yml`
+  - mobile API fallback (`apps/mobile/src/api/client.ts`)
+  - startup scripts (`apps/mobile/scripts/start-phone.js`)
   - README
 - A frontend is only "ready" after a real smoke test:
-  - register
+  - register and onboarding (profile, photo)
   - login
-  - users load
-  - posts load
-  - chat send/read
+  - discovery loads, like/pass
+  - match
+  - chat send/read (realtime)
   - notifications read flow
 
 ---
@@ -207,7 +210,8 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Product-specific logic in platform modules
+- Paywalls, subscriptions or artificial limits
 
 ---
 

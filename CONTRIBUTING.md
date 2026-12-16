@@ -1,11 +1,11 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to Meetsme.
 
 ## Ground Rules
 
-- Keep the repository generic and reusable.
-- Avoid introducing product-specific naming into shared modules.
+- Keep the dating product free: no paywall, subscription or artificial limits.
+- Keep platform code (`internal/platform`, `src/ui`) free of product-specific logic.
 - Prefer incremental changes over broad refactors.
 - Update documentation when behavior, architecture, or setup changes.
 
@@ -89,8 +89,10 @@ npx tsc --noEmit
 
 If the change touches integrated flows, also run:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+```bash
+./scripts/qa.sh                       # full quality gate
+cd apps/mobile && npm run e2e:api     # API journey against a running stack
+cd apps/mobile && npm run e2e:web     # browser critical flow (see README)
 ```
 
 ## Documentation Expectations

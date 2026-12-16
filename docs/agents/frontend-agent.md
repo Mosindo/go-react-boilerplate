@@ -2,9 +2,9 @@
 
 ## Responsibility
 
-- Integrate React Query into the mobile frontend
-- Implement auth hooks such as `useAuth`, `useLogin`, `useRegister`, and `useCurrentUser`
-- Connect hooks through the existing API client abstraction
+- Own the Meetsme mobile/web client (`apps/mobile`)
+- Keep server state in React Query and auth in `useAuth()` (`signIn`, `signUp`, `signOut`)
+- Connect features through the API client abstraction (`src/api`)
 - Handle loading, error, and session state coherently
 
 ## Constraints
@@ -12,7 +12,7 @@
 - Must use the existing API client layer
 - No direct `fetch` calls from screens or components
 - Shared logic belongs in reusable hooks/modules, not screens
-- Must preserve existing navigation and working chat behavior
+- Must preserve existing navigation, realtime chat and onboarding behavior
 
 ## Allowed Actions
 

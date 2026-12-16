@@ -1,5 +1,7 @@
 name: QA Lite
 
+# End-to-end checks against the real Docker stack: API smoke journey and the
+# browser critical flow (sign up -> onboarding -> discovery -> match -> chat).
 on:
   pull_request:
     branches: ["main"]
@@ -7,71 +9,54 @@ on:
     branches: ["main"]
 
 jobs:
-  qa-lite:
+  e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
-      JWT_SECRET: ci-jwt-secret-32-chars-minimum-value
-
+      JWT_SECRET: ${{ github.run_id }}-qa-lite-random-value-${{ github.run_attempt }}-abcdefghijklmnop
+      ALLOWED_ORIGINS: http://localhost:8099
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "20.19.4"
-          cache: "npm"
+          node-version: 20.19.4
+          cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: services/api/go.mod
-          cache: true
-          cache-dependency-path: services/api/go.sum
-
       - name: Install mobile deps
         working-directory: apps/mobile
         run: npm ci
-
       - name: Start Docker stack
-        shell: bash
         run: docker compose up --build -d
-
-      - name: Wait API health
-        shell: bash
+      - name: Wait for API health
         run: |
           for i in {1..60}; do
-            if curl -fsS http://localhost:18080/health >/dev/null; then
-              exit 0
-            fi
+            curl -fsS http://localhost:18080/health >/dev/null && exit 0
             sleep 1
           done
-          echo "API healthcheck timeout"
-          docker compose logs api || true
-          exit 1
-
-      - name: Run QA lite
-        shell: pwsh
-        run: ./scripts/qa-lite.ps1 -ApiBaseUrl http://localhost:18080
-
-      - name: Upload QA reports
+          docker compose logs api; exit 1
+      - name: API smoke journey
+        working-directory: apps/mobile
+        run: node e2e/api-smoke.js
+      - name: Build web app
+        working-directory: apps/mobile
+        run: npx expo export --platform web --output-dir dist
+        env:
+          EXPO_PUBLIC_API_URL: http://localhost:18080
+      - name: Install Playwright
+        run: npm install -g playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: Browser critical flow
+        working-directory: apps/mobile
+        run: NODE_PATH="$(npm root -g)" node e2e/web-critical-flow.js
+      - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qa-lite-reports
-          path: |
-            .smoke/qa-lite-report.txt
-            .smoke/report.txt
-          if-no-files-found: warn
-
+          name: e2e-screenshots
+          path: apps/mobile/.e2e/screenshots
+          if-no-files-found: ignore
       - name: API logs on failure
         if: failure()
-        shell: bash
-        run: docker compose logs api || true
-
-      - name: Shutdown Docker stack
+        run: docker compose logs api
+      - name: Shutdown
         if: always()
-        shell: bash
         run: docker compose down -v
-
