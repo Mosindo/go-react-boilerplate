@@ -26,3 +26,34 @@ func TestLoadParsesAllowedOrigins(t *testing.T) {
 		t.Fatalf("unexpected allowed origins: %#v", cfg.AllowedOrigins)
 	}
 }
+
+func TestLoadDefaultsAndValidation(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://postgres:postgres@postgres:5432/app?sslmode=disable")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.Env != EnvDevelopment || cfg.Port != "8080" || cfg.MaxUploadBytes != 10<<20 {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if cfg.SMTP.Enabled() {
+		t.Fatal("SMTP should be disabled by default")
+	}
+
+	t.Setenv("APP_ENV", "staging")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid APP_ENV to be rejected")
+	}
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("MAX_UPLOAD_MB", "200")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected oversized MAX_UPLOAD_MB to be rejected")
+	}
+	t.Setenv("MAX_UPLOAD_MB", "5")
+	t.Setenv("SMTP_HOST", "smtp.mail.test")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected SMTP_FROM to be required with SMTP_HOST")
+	}
+}

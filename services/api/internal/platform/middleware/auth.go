@@ -1,19 +1,27 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 
+	"example.com/api/internal/platform/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func RequireUser(secret []byte) gin.HandlerFunc {
+// SessionValidator confirms that the session behind an access token is still
+// active, so logout, password reset and account deletion take effect at once.
+type SessionValidator interface {
+	SessionActive(ctx context.Context, sessionID, userID string) (bool, error)
+}
+
+func RequireUser(secret []byte, sessions SessionValidator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tokenString := bearerToken(c.GetHeader("Authorization"))
 		if tokenString == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing token"})
+			unauthorized(c, "missing token")
 			return
 		}
 
@@ -26,41 +34,48 @@ func RequireUser(secret []byte) gin.HandlerFunc {
 				return nil, errors.New("unexpected signing method type")
 			}
 			return secret, nil
-		})
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 		if err != nil || !token.Valid {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
+			unauthorized(c, "invalid token")
 			return
 		}
 
-		expiresAt, err := claims.GetExpirationTime()
-		if err != nil || expiresAt == nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
+		if aud, _ := claims.GetAudience(); len(aud) > 0 {
+			// Scoped tokens (e.g. realtime tickets) are not access tokens.
+			unauthorized(c, "invalid token")
 			return
 		}
 
 		userID, ok := stringClaim(claims, "uid")
 		if !ok {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
+			unauthorized(c, "invalid token")
 			return
 		}
-
-		organizationID, ok := stringClaim(claims, "oid")
-		if !ok {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
-			return
-		}
-
 		sessionID, ok := stringClaim(claims, "sid")
 		if !ok {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
+			unauthorized(c, "invalid token")
+			return
+		}
+
+		active, err := sessions.SessionActive(c.Request.Context(), sessionID, userID)
+		if err != nil {
+			logger.LogHandlerError(c, "auth.session_check", http.StatusServiceUnavailable, err)
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "service unavailable", "code": "unavailable"})
+			return
+		}
+		if !active {
+			unauthorized(c, "session expired")
 			return
 		}
 
 		c.Set("userID", userID)
-		c.Set("organizationID", organizationID)
 		c.Set("sessionID", sessionID)
 		c.Next()
 	}
+}
+
+func unauthorized(c *gin.Context, message string) {
+	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": message, "code": "unauthorized"})
 }
 
 func bearerToken(header string) string {
