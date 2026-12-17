@@ -107,8 +107,7 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/api" ./cmd/api
           nohup "$RUNNER_TEMP/api" > "$RUNNER_TEMP/api.log" 2>&1 &
-          for i in $(seq 1 60); do curl -fsS http://localhost:18080/health && exit 0; sleep 1; done
-          cat "$RUNNER_TEMP/api.log"; exit 1
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:18080/health || (cat "$RUNNER_TEMP/api.log"; exit 1)
       - name: Build and serve web app
         working-directory: apps/mobile
         env:
@@ -148,16 +147,17 @@ jobs:
     name: Docker image (/health = 200)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      JWT_SECRET: ${{ github.run_id }}-ci-only-signing-key-0123456789abcdef
     steps:
       - uses: actions/checkout@v4
       - name: Start stack
-        env:
-          JWT_SECRET: ${{ github.run_id }}-ci-only-signing-key-0123456789abcdef
         run: docker compose up --build -d
       - name: Wait for health
-        run: |
-          for i in $(seq 1 60); do curl -fsS http://localhost:18080/health && exit 0; sleep 2; done
-          docker compose logs api; exit 1
+        run: curl -fsS --retry 40 --retry-delay 2 --retry-all-errors http://localhost:18080/health
+      - name: API logs
+        if: always()
+        run: docker compose logs api
       - name: Shutdown
         if: always()
         run: docker compose down -v
