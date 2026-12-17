@@ -14,7 +14,10 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "node --test test/*.test.ts",
-    "e2e:smoke": "node ./scripts/e2e-smoke.js"
+    "e2e:smoke": "node ./scripts/e2e-smoke.js",
+    "serve:web": "node ./scripts/serve-web.js dist 8081",
+    "e2e:web": "node ./e2e/web-critical-flow.js",
+    "build:web": "expo export --platform web --output-dir dist"
   },
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",
