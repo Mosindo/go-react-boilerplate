@@ -1,12 +1,44 @@
 {
   "expo": {
-    "name": "Mobile",
-    "slug": "mobile",
+    "name": "Lueur",
+    "slug": "lueur",
+    "scheme": "lueur",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
-    "assetBundlePatterns": [
-      "**/*"
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FBF6F1",
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.lueur.mobile",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Lueur utilise ta position pour te proposer des profils proches. Seule une distance approximative est affichée.",
+        "NSPhotoLibraryUsageDescription": "Lueur a besoin d'accéder à tes photos pour que tu puisses les ajouter à ton profil."
+      }
+    },
+    "android": {
+      "package": "app.lueur.mobile",
+      "permissions": ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Lueur utilise ta position pour te proposer des profils proches. Seule une distance approximative est affichée."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Lueur a besoin d'accéder à tes photos pour que tu puisses les ajouter à ton profil.",
+          "cameraPermission": false
+        }
+      ]
     ]
   }
 }
