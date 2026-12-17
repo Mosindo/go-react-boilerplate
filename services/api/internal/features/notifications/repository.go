@@ -9,124 +9,121 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var (
-	ErrNotificationNotFound = errors.New("notification not found")
-)
-
-type StoredNotification struct {
-	ID        string
-	UserID    string
-	Type      string
-	Title     string
-	Body      string
-	IsRead    bool
-	CreatedAt time.Time
-	ReadAt    *time.Time
-}
+var ErrRepositoryNotFound = errors.New("notification not found")
 
 type Repository interface {
-	ListNotifications(ctx context.Context, userID string, limit, offset int) ([]StoredNotification, error)
-	CreateNotification(ctx context.Context, userID, kind, title, body string) (StoredNotification, error)
-	MarkRead(ctx context.Context, userID, notificationID string) (StoredNotification, error)
+	Create(ctx context.Context, n NewNotification) (*Notification, error)
+	List(ctx context.Context, userID string, before *time.Time, limit int) ([]Notification, error)
+	UnreadCount(ctx context.Context, userID string) (int, error)
+	MarkRead(ctx context.Context, userID, id string) error
+	MarkAllRead(ctx context.Context, userID string) error
+	DeleteAboutUser(ctx context.Context, userID, otherUserID string) error
+	MarkConversationRead(ctx context.Context, userID, conversationID string) error
 }
 
 type PGRepository struct {
-	dbPool *pgxpool.Pool
+	db *pgxpool.Pool
 }
 
-func NewPGRepository(dbPool *pgxpool.Pool) *PGRepository {
-	return &PGRepository{dbPool: dbPool}
+func NewPGRepository(db *pgxpool.Pool) *PGRepository {
+	return &PGRepository{db: db}
 }
 
-func (r *PGRepository) ListNotifications(ctx context.Context, userID string, limit, offset int) ([]StoredNotification, error) {
-	rows, err := r.dbPool.Query(ctx, `
-		SELECT id, user_id, type, title, body, is_read, created_at, read_at
-		FROM notifications
-		WHERE user_id = $1
-		ORDER BY created_at DESC, id DESC
-		LIMIT $2 OFFSET $3
-	`, userID, limit, offset)
+const columns = `id, type, title, body, data, is_read, created_at, read_at`
+
+func scan(row pgx.CollectableRow) (Notification, error) {
+	var n Notification
+	err := row.Scan(&n.ID, &n.Type, &n.Title, &n.Body, &n.Data, &n.IsRead, &n.CreatedAt, &n.ReadAt)
+	if n.Data == nil {
+		n.Data = map[string]string{}
+	}
+	return n, err
+}
+
+// Create inserts the notification, or returns nil when deduplicated.
+func (r *PGRepository) Create(ctx context.Context, n NewNotification) (*Notification, error) {
+	data := n.Data
+	if data == nil {
+		data = map[string]string{}
+	}
+	dedupeValue := ""
+	if n.DedupeKey != "" {
+		dedupeValue = data[n.DedupeKey]
+	}
+	rows, err := r.db.Query(ctx, `
+		INSERT INTO notifications (user_id, type, title, body, data)
+		SELECT $1, $2, $3, $4, $5
+		WHERE $6 = '' OR NOT EXISTS (
+			SELECT 1 FROM notifications
+			WHERE user_id = $1 AND type = $2 AND is_read = FALSE AND data ->> $6 = $7
+		)
+		RETURNING `+columns, n.UserID, n.Type, n.Title, n.Body, data, n.DedupeKey, dedupeValue)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	notifications := make([]StoredNotification, 0)
-	for rows.Next() {
-		var notification StoredNotification
-		var readAt *time.Time
-		if err := rows.Scan(
-			&notification.ID,
-			&notification.UserID,
-			&notification.Type,
-			&notification.Title,
-			&notification.Body,
-			&notification.IsRead,
-			&notification.CreatedAt,
-			&readAt,
-		); err != nil {
-			return nil, err
-		}
-		notification.ReadAt = readAt
-		notifications = append(notifications, notification)
+	list, err := pgx.CollectRows(rows, scan)
+	if err != nil {
+		return nil, err
 	}
-	if rows.Err() != nil {
-		return nil, rows.Err()
+	if len(list) == 0 {
+		return nil, nil
 	}
-
-	return notifications, nil
+	return &list[0], nil
 }
 
-func (r *PGRepository) CreateNotification(ctx context.Context, userID, kind, title, body string) (StoredNotification, error) {
-	var notification StoredNotification
-	var readAt *time.Time
-	err := r.dbPool.QueryRow(ctx, `
-		INSERT INTO notifications (user_id, type, title, body)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, user_id, type, title, body, is_read, created_at, read_at
-	`, userID, kind, title, body).Scan(
-		&notification.ID,
-		&notification.UserID,
-		&notification.Type,
-		&notification.Title,
-		&notification.Body,
-		&notification.IsRead,
-		&notification.CreatedAt,
-		&readAt,
-	)
+func (r *PGRepository) List(ctx context.Context, userID string, before *time.Time, limit int) ([]Notification, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT `+columns+`
+		FROM notifications
+		WHERE user_id = $1 AND ($2::timestamptz IS NULL OR created_at < $2)
+		ORDER BY created_at DESC, id DESC
+		LIMIT $3
+	`, userID, before, limit)
 	if err != nil {
-		return StoredNotification{}, err
+		return nil, err
 	}
-	notification.ReadAt = readAt
-	return notification, nil
+	return pgx.CollectRows(rows, scan)
 }
 
-func (r *PGRepository) MarkRead(ctx context.Context, userID, notificationID string) (StoredNotification, error) {
-	var notification StoredNotification
-	var readAt *time.Time
-	err := r.dbPool.QueryRow(ctx, `
-		UPDATE notifications
-		SET is_read = TRUE,
-		    read_at = COALESCE(read_at, NOW())
-		WHERE id = $1
-		  AND user_id = $2
-		RETURNING id, user_id, type, title, body, is_read, created_at, read_at
-	`, notificationID, userID).Scan(
-		&notification.ID,
-		&notification.UserID,
-		&notification.Type,
-		&notification.Title,
-		&notification.Body,
-		&notification.IsRead,
-		&notification.CreatedAt,
-		&readAt,
-	)
+func (r *PGRepository) UnreadCount(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND is_read = FALSE`, userID).Scan(&n)
+	return n, err
+}
+
+func (r *PGRepository) MarkRead(ctx context.Context, userID, id string) error {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE notifications SET is_read = TRUE, read_at = COALESCE(read_at, NOW())
+		WHERE id = $1 AND user_id = $2
+	`, id, userID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return StoredNotification{}, ErrNotificationNotFound
-		}
-		return StoredNotification{}, err
+		return err
 	}
-	notification.ReadAt = readAt
-	return notification, nil
+	if tag.RowsAffected() == 0 {
+		return ErrRepositoryNotFound
+	}
+	return nil
+}
+
+func (r *PGRepository) MarkAllRead(ctx context.Context, userID string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE notifications SET is_read = TRUE, read_at = NOW() WHERE user_id = $1 AND is_read = FALSE
+	`, userID)
+	return err
+}
+
+func (r *PGRepository) DeleteAboutUser(ctx context.Context, userID, otherUserID string) error {
+	_, err := r.db.Exec(ctx, `
+		DELETE FROM notifications
+		WHERE (user_id = $1::uuid AND data ->> 'userId' = $2::text) OR (user_id = $2::uuid AND data ->> 'userId' = $1::text)
+	`, userID, otherUserID)
+	return err
+}
+
+func (r *PGRepository) MarkConversationRead(ctx context.Context, userID, conversationID string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE notifications SET is_read = TRUE, read_at = NOW()
+		WHERE user_id = $1 AND type = 'message' AND is_read = FALSE AND data ->> 'conversationId' = $2
+	`, userID, conversationID)
+	return err
 }
