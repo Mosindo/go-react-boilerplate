@@ -132,6 +132,8 @@ async function main() {
     await page.getByTestId("chat-input").fill("Bonjour Léa ! Une rando ce week-end ?");
     await page.getByTestId("chat-send").click();
     await page.getByText("Bonjour Léa ! Une rando ce week-end ?").waitFor();
+    // The bubble is optimistic; wait for the server acknowledgement.
+    await page.getByText("Envoyé", { exact: true }).waitFor();
     const convs = await call("/conversations", { token: lea.token });
     const conversationId = convs.payload.conversations[0].id;
     const msgs = await call(`/conversations/${conversationId}/messages`, { token: lea.token });
