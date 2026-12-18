@@ -1,79 +1,41 @@
-import React, { useMemo } from "react";
-import { Image, StyleSheet, View, type ImageStyle, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import React from "react";
+import { StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
+import { mediaUrl } from "../../api/client";
 import { Text } from "./Text";
-import { colors, controls } from "./tokens";
+import { colors } from "./tokens";
 
-export type AvatarProps = {
-  name?: string;
-  size?: number;
-  style?: StyleProp<ViewStyle>;
-  textStyle?: StyleProp<TextStyle>;
+type AvatarProps = {
+  name: string;
   uri?: string | null;
+  size?: number;
+  ring?: boolean;
 };
 
-function getInitials(name?: string): string {
-  if (!name) {
-    return "?";
-  }
-
-  const parts = name
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-
-  if (parts.length === 0) {
-    return "?";
-  }
-
-  if (parts.length === 1) {
-    return parts[0].slice(0, 2).toUpperCase();
-  }
-
-  return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
-}
-
-const styles = StyleSheet.create({
-  container: {
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-    overflow: "hidden"
-  },
-  image: {
-    width: "100%",
-    height: "100%"
-  }
-});
-
-export function Avatar({ name, size = controls.avatar.md, style, textStyle, uri }: AvatarProps) {
-  const initials = useMemo(() => getInitials(name), [name]);
-
+export function Avatar({ name, uri, size = 52, ring }: AvatarProps) {
+  const dimension = { width: size, height: size, borderRadius: size / 2 };
   return (
-    <View
-      style={[
-        styles.container,
-        {
-          width: size,
-          height: size,
-          borderRadius: size / 2
-        },
-        style
-      ]}
-    >
+    <View accessibilityLabel={`Photo de ${name}`} style={[styles.base, dimension, ring ? styles.ring : null]}>
       {uri ? (
-        <Image source={{ uri }} style={styles.image as StyleProp<ImageStyle>} />
+        <Image cachePolicy="memory-disk" contentFit="cover" source={{ uri: mediaUrl(uri) }} style={dimension} transition={150} />
       ) : (
-        <Text
-          style={textStyle}
-          tone="primary"
-          variant={size >= controls.avatar.lg ? "heading" : "label"}
-          weight="bold"
-        >
-          {initials}
+        <Text style={{ fontSize: size * 0.38 }} tone="muted" variant="heading">
+          {name.slice(0, 1).toUpperCase() || "?"}
         </Text>
       )}
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  base: {
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.surfaceSubtle
+  },
+  ring: {
+    borderWidth: 2,
+    borderColor: colors.primary
+  }
+});

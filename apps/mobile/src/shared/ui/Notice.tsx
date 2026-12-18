@@ -1,63 +1,38 @@
 import React from "react";
-import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { Text } from "./Text";
 import { colors, radii, spacing } from "./tokens";
 
-export type NoticeTone = "default" | "danger" | "success" | "warning";
+type NoticeTone = "info" | "danger" | "success";
 
-export type NoticeProps = {
-  description?: string;
-  style?: StyleProp<ViewStyle>;
-  title: string;
-  tone?: NoticeTone;
+const toneStyle: Record<NoticeTone, { bg: string; fg: string; icon: React.ComponentProps<typeof Ionicons>["name"] }> = {
+  info: { bg: colors.sageSoft, fg: colors.sage, icon: "information-circle-outline" },
+  danger: { bg: colors.dangerSoft, fg: colors.danger, icon: "alert-circle-outline" },
+  success: { bg: colors.successSoft, fg: colors.success, icon: "checkmark-circle-outline" }
 };
 
-const styles = StyleSheet.create({
-  base: {
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    padding: spacing.md,
-    gap: spacing.xs
-  },
-  default: {
-    backgroundColor: colors.surfaceSubtle,
-    borderColor: colors.border
-  },
-  danger: {
-    backgroundColor: colors.dangerSoft,
-    borderColor: colors.dangerBorder
-  },
-  success: {
-    backgroundColor: colors.successSoft,
-    borderColor: colors.successBorder
-  },
-  warning: {
-    backgroundColor: colors.warningSoft,
-    borderColor: colors.warningBorder
-  }
-});
-
-const toneStyles: Record<NoticeTone, ViewStyle> = {
-  default: styles.default,
-  danger: styles.danger,
-  success: styles.success,
-  warning: styles.warning
-};
-
-const titleToneByNotice: Record<NoticeTone, "danger" | "default" | "secondary" | "success"> = {
-  default: "default",
-  danger: "danger",
-  success: "success",
-  warning: "secondary"
-};
-
-export function Notice({ description, style, title, tone = "default" }: NoticeProps) {
+export function Notice({ message, tone = "info" }: { message: string; tone?: NoticeTone }) {
+  const t = toneStyle[tone];
   return (
-    <View style={[styles.base, toneStyles[tone], style]}>
-      <Text tone={titleToneByNotice[tone]} variant="label" weight="bold">
-        {title}
+    <View accessibilityLiveRegion="polite" accessibilityRole="alert" style={[styles.box, { backgroundColor: t.bg }]}>
+      <Ionicons color={t.fg} name={t.icon} size={18} />
+      <Text style={[styles.text, { color: t.fg }]} variant="caption">
+        {message}
       </Text>
-      {description ? <Text tone="secondary">{description}</Text> : null}
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  box: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: spacing.sm,
+    borderRadius: radii.md,
+    padding: spacing.md
+  },
+  text: {
+    flex: 1
+  }
+});

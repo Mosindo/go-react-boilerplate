@@ -1,23 +1,17 @@
 import { useSyncExternalStore } from "react";
 
-type FeedbackState = {
-  error: string | null;
-  errors: string[];
-  loadingCount: number;
-  loadingLabel: string | null;
-  loadingLabels: string[];
+export type ToastTone = "info" | "success" | "danger";
+
+export type Toast = {
+  id: number;
+  message: string;
+  tone: ToastTone;
 };
 
 type Listener = () => void;
 
-let state: FeedbackState = {
-  error: null,
-  errors: [],
-  loadingCount: 0,
-  loadingLabel: null,
-  loadingLabels: []
-};
-
+let toasts: Toast[] = [];
+let nextId = 1;
 const listeners = new Set<Listener>();
 
 function emit() {
@@ -31,60 +25,32 @@ function subscribe(listener: Listener) {
   };
 }
 
-function getSnapshot(): FeedbackState {
-  return state;
+function getSnapshot(): Toast[] {
+  return toasts;
 }
 
-export function beginGlobalLoading(label = "Working...") {
-  const nextLabels = [...state.loadingLabels, label];
-  state = {
-    ...state,
-    loadingCount: nextLabels.length,
-    loadingLabel: nextLabels.at(-1) ?? null,
-    loadingLabels: nextLabels
-  };
-  emit();
-}
-
-export function endGlobalLoading() {
-  const nextLabels = state.loadingLabels.slice(0, -1);
-  state = {
-    ...state,
-    loadingCount: nextLabels.length,
-    loadingLabel: nextLabels.at(-1) ?? null,
-    loadingLabels: nextLabels
-  };
-  emit();
-}
-
-export function showGlobalError(message: string) {
-  if (!message) {
+export function showToast(message: string, tone: ToastTone = "info", durationMs = 3500): void {
+  if (!message || toasts.some((t) => t.message === message)) {
     return;
   }
-
-  const nextErrors = state.errors.at(-1) === message ? state.errors : [...state.errors, message];
-  state = {
-    ...state,
-    error: nextErrors.at(-1) ?? null,
-    errors: nextErrors
-  };
+  const toast: Toast = { id: nextId++, message, tone };
+  toasts = [...toasts.slice(-2), toast];
   emit();
+  setTimeout(() => dismissToast(toast.id), durationMs);
 }
 
-export function clearGlobalError() {
-  if (state.errors.length === 0) {
-    return;
+export function showGlobalError(message: string): void {
+  showToast(message, "danger", 5000);
+}
+
+export function dismissToast(id: number): void {
+  const next = toasts.filter((t) => t.id !== id);
+  if (next.length !== toasts.length) {
+    toasts = next;
+    emit();
   }
-
-  const nextErrors = state.errors.slice(0, -1);
-  state = {
-    ...state,
-    error: nextErrors.at(-1) ?? null,
-    errors: nextErrors
-  };
-  emit();
 }
 
-export function useGlobalFeedback() {
+export function useToasts(): Toast[] {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

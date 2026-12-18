@@ -1,92 +1,86 @@
-import React, { useState } from "react";
-import {
-  StyleSheet,
-  TextInput as RNTextInput,
-  type StyleProp,
-  type TextInputProps as RNTextInputProps,
-  type TextStyle,
-  type ViewStyle
-} from "react-native";
-import { FormField } from "./FormField";
-import { colors, controls, radii, shadows, spacing, typography } from "./tokens";
+import React, { forwardRef, useState } from "react";
+import { StyleSheet, TextInput, View, type TextInputProps } from "react-native";
+import { Text } from "./Text";
+import { colors, radii, spacing, typography } from "./tokens";
 
-export type InputProps = Omit<RNTextInputProps, "style"> & {
+export type InputProps = TextInputProps & {
   label?: string;
-  helperText?: string;
+  hint?: string;
   error?: string | null;
-  style?: StyleProp<TextStyle>;
-  containerStyle?: StyleProp<ViewStyle>;
 };
 
-const styles = StyleSheet.create({
-  input: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.lg,
-    backgroundColor: colors.backgroundElevated,
-    color: colors.text,
-    ...typography.body,
-    minHeight: controls.input.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md
-  },
-  multiline: {
-    minHeight: controls.input.multiline,
-    textAlignVertical: "top"
-  },
-  inputFocused: {
-    borderColor: colors.primary,
-    backgroundColor: colors.surface,
-    ...shadows.focus
-  },
-  inputError: {
-    borderColor: colors.danger
-  },
-  inputDisabled: {
-    backgroundColor: colors.surfaceMuted,
-    borderColor: colors.borderStrong,
-    color: colors.textMuted
-  }
-});
-
-export function Input({
-  containerStyle,
-  error,
-  helperText,
-  label,
-  multiline,
-  style,
-  onBlur,
-  onFocus,
-  ...props
-}: InputProps) {
+export const Input = forwardRef<TextInput, InputProps>(function Input(
+  { label, hint, error, multiline, style, onFocus, onBlur, ...props },
+  ref
+) {
   const [focused, setFocused] = useState(false);
-  const disabled = props.editable === false;
-
   return (
-    <FormField containerStyle={containerStyle} error={error} helperText={helperText} label={label}>
-      <RNTextInput
+    <View style={styles.field}>
+      {label ? (
+        <Text tone="muted" variant="label">
+          {label}
+        </Text>
+      ) : null}
+      <TextInput
+        accessibilityLabel={label ?? props.placeholder}
         multiline={multiline}
-        onBlur={(event) => {
+        onBlur={(e) => {
           setFocused(false);
-          onBlur?.(event);
+          onBlur?.(e);
         }}
-        onFocus={(event) => {
+        onFocus={(e) => {
           setFocused(true);
-          onFocus?.(event);
+          onFocus?.(e);
         }}
-        placeholderTextColor={colors.textMuted}
+        placeholderTextColor={colors.textSubtle}
+        ref={ref}
         selectionColor={colors.primary}
         style={[
           styles.input,
           multiline ? styles.multiline : null,
-          focused && !disabled ? styles.inputFocused : null,
-          error ? styles.inputError : null,
-          disabled ? styles.inputDisabled : null,
+          focused ? styles.focused : null,
+          error ? styles.error : null,
           style
         ]}
         {...props}
       />
-    </FormField>
+      {error ? (
+        <Text accessibilityLiveRegion="polite" tone="danger" variant="caption">
+          {error}
+        </Text>
+      ) : hint ? (
+        <Text tone="subtle" variant="caption">
+          {hint}
+        </Text>
+      ) : null}
+    </View>
   );
-}
+});
+
+const styles = StyleSheet.create({
+  field: {
+    gap: spacing.xs
+  },
+  input: {
+    ...typography.body,
+    color: colors.text,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radii.md,
+    minHeight: 52,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md
+  },
+  multiline: {
+    minHeight: 120,
+    textAlignVertical: "top"
+  },
+  focused: {
+    borderColor: colors.primary,
+    backgroundColor: colors.surfaceMuted
+  },
+  error: {
+    borderColor: colors.danger
+  }
+});

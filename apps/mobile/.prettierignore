@@ -1,0 +1,7 @@
+node_modules
+dist
+.expo
+.expo-audit
+package-lock.json
+e2e/web/test-results
+playwright-report

@@ -1,169 +1,203 @@
 import { Platform } from "react-native";
-import { getAccessToken } from "../store/tokenStore";
-import { showGlobalError } from "../shared/feedback";
+import { showGlobalError } from "../shared/feedback/store";
+import { clearTokens, getTokensSnapshot, saveTokens } from "../store/tokenStore";
 
-export type ApiErrorPayload = {
-  error?: string;
-};
-
-function normalizeBaseUrl(value: string): string {
-  return value.replace(/\/+$/, "");
-}
-
-function developmentFallbackBaseUrl(): string {
-  return Platform.OS === "android" ? "http://10.0.2.2:18080" : "http://localhost:18080";
-}
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function resolveApiBaseUrl(): string {
-  const explicitBaseUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
-  if (explicitBaseUrl) {
-    return normalizeBaseUrl(explicitBaseUrl);
+  const explicit = process.env.EXPO_PUBLIC_API_URL?.trim();
+  if (explicit) {
+    return explicit.replace(/\/+$/, "");
   }
-
   if (__DEV__) {
-    return developmentFallbackBaseUrl();
+    // Android emulators reach the host machine through 10.0.2.2.
+    return Platform.OS === "android" ? "http://10.0.2.2:18080" : "http://localhost:18080";
   }
-
   return "";
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
 
 export class ApiError extends Error {
-  public status: number;
-  public data: unknown;
+  status: number;
 
-  constructor(status: number, data: unknown, message?: string) {
-    super(message ?? `API request failed (${status})`);
+  constructor(status: number, message: string) {
+    super(message);
     this.name = "ApiError";
     this.status = status;
-    this.data = data;
   }
 }
 
-async function getToken(): Promise<string | null> {
-  return getAccessToken();
+/** Turns a relative API path (e.g. a signed photo URL) into an absolute URL. */
+export function mediaUrl(path: string): string {
+  if (/^https?:\/\//.test(path)) {
+    return path;
+  }
+  return `${API_BASE_URL}${path}`;
 }
 
-function mergeHeaders(base: HeadersInit | undefined, injected?: Record<string, string>): Headers {
-  const headers = new Headers();
+type RequestOptions = {
+  method?: "GET" | "POST" | "PUT" | "DELETE";
+  body?: unknown;
+  form?: FormData;
+  auth?: boolean;
+  signal?: AbortSignal;
+};
 
-  headers.set("Accept", "application/json");
+let refreshInFlight: Promise<boolean> | null = null;
+let sessionExpiredHandler: (() => void) | null = null;
 
-  if (base) {
-    new Headers(base).forEach((value, key) => {
-      headers.set(key, value);
-    });
+export function onSessionExpired(handler: () => void): void {
+  sessionExpiredHandler = handler;
+}
+
+// Single-flight refresh: concurrent 401s share one refresh request.
+async function refreshTokens(): Promise<boolean> {
+  const tokens = getTokensSnapshot();
+  if (!tokens?.refreshToken) {
+    return false;
   }
-
-  if (injected) {
-    for (const [k, v] of Object.entries(injected)) {
-      if (!headers.has(k)) {
-        headers.set(k, v);
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const res = await rawFetch("/auth/refresh", { method: "POST", body: { refreshToken: tokens.refreshToken } }, null);
+        if (!res.ok) {
+          return false;
+        }
+        const payload = (await res.json()) as { accessToken: string; refreshToken: string };
+        await saveTokens({ accessToken: payload.accessToken, refreshToken: payload.refreshToken });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        setTimeout(() => {
+          refreshInFlight = null;
+        }, 0);
       }
-    }
+    })();
   }
-
-  return headers;
+  return refreshInFlight;
 }
 
-function shouldSetJsonContentType(body: BodyInit | null | undefined): boolean {
-  return body !== undefined && body !== null && !(body instanceof FormData);
-}
-
-function formatNetworkHint(): string {
-  if (process.env.EXPO_PUBLIC_API_URL) {
-    return "Network error. Check your connection and API availability, then try again.";
+async function rawFetch(path: string, options: RequestOptions, accessToken: string | null): Promise<Response> {
+  if (!API_BASE_URL) {
+    throw new ApiError(0, "L'adresse de l'API n'est pas configurée (EXPO_PUBLIC_API_URL).");
   }
-
-  if (!__DEV__) {
-    return "API base URL is not configured for this build. Set EXPO_PUBLIC_API_URL and try again.";
-  }
-
-  if (Platform.OS === "android") {
-    return "Network error. Android emulators usually need 10.0.2.2, and physical devices need EXPO_PUBLIC_API_URL set to your LAN IP.";
-  }
-
-  if (Platform.OS === "ios") {
-    return "Network error. iOS simulators can use localhost, but physical devices need EXPO_PUBLIC_API_URL set to your LAN IP.";
-  }
-
-  return "Network error. Check your connection and try again.";
-}
-
-function requireApiBaseUrl(): string {
-  if (API_BASE_URL) {
-    return API_BASE_URL;
-  }
-
-  const message = "API base URL is not configured. Set EXPO_PUBLIC_API_URL for this build.";
-  showGlobalError(message);
-  throw new Error(message);
-}
-
-export async function apiRequest<T = unknown>(path: string, options?: RequestInit): Promise<T> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  options.signal?.addEventListener("abort", () => controller.abort(), { once: true });
 
-  const token = await getToken();
-  const authHeader = token ? { Authorization: `Bearer ${token}` } : undefined;
-
+  const headers: Record<string, string> = { Accept: "application/json" };
+  let body: BodyInit | undefined;
+  if (options.form) {
+    body = options.form;
+  } else if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
   try {
-    if (options?.signal) {
-      if (options.signal.aborted) {
-        controller.abort();
-      } else {
-        options.signal.addEventListener("abort", () => controller.abort(), { once: true });
-      }
-    }
-
-    const headers = mergeHeaders(options?.headers, authHeader);
-    if (!headers.has("Content-Type") && shouldSetJsonContentType(options?.body)) {
-      headers.set("Content-Type", "application/json");
-    }
-    const response = await fetch(`${requireApiBaseUrl()}${path}`, {
-      ...options,
+    return await fetch(`${API_BASE_URL}${path}`, {
+      method: options.method ?? "GET",
       headers,
+      body,
       signal: controller.signal
     });
-
-    if (!response.ok) {
-      const contentType = response.headers.get("content-type") ?? "";
-      let data: unknown = null;
-      try {
-        data = contentType.includes("application/json") ? await response.json() : await response.text();
-      } catch {
-        data = null;
-      }
-
-      const apiPayload = data as ApiErrorPayload | null;
-      let message = apiPayload?.error ?? `API request failed (${response.status})`;
-      if (response.status === 401) {
-        message = apiPayload?.error ?? "Your session is no longer valid. Please sign in again.";
-      }
-      if (response.status >= 500 || response.status === 401) {
-        showGlobalError(message);
-      }
-      throw new ApiError(response.status, data, message);
-    }
-
-    const text = await response.text();
-    if (!text) {
-      return undefined as T;
-    }
-    return JSON.parse(text) as T;
-  } catch (err) {
-    const name = (err as { name?: string }).name;
-    if (name === "AbortError") {
-      showGlobalError("The request timed out. Please try again.");
-      throw new Error("API request timeout (10s)");
-    }
-
-    if (err instanceof TypeError) {
-      showGlobalError(formatNetworkHint());
-    }
-    throw err;
   } finally {
-    clearTimeout(timeoutId);
+    clearTimeout(timeout);
   }
+}
+
+async function readError(res: Response): Promise<string> {
+  try {
+    const payload = (await res.json()) as { error?: string };
+    if (payload.error) {
+      return translateError(payload.error);
+    }
+  } catch {
+    // Non-JSON body.
+  }
+  return `Erreur ${res.status}`;
+}
+
+const errorTranslations: Record<string, string> = {
+  "invalid credentials": "E-mail ou mot de passe incorrect.",
+  "email already exists": "Un compte existe déjà avec cet e-mail.",
+  "invalid email address": "Adresse e-mail invalide.",
+  "password must be 8 to 128 characters and contain at least one letter and one digit":
+    "Le mot de passe doit contenir 8 caractères minimum, dont une lettre et un chiffre.",
+  "invalid or expired reset code": "Code invalide ou expiré.",
+  "incorrect password": "Mot de passe incorrect.",
+  "too many requests, please slow down": "Trop de tentatives. Patientez un instant puis réessayez.",
+  "you must be at least 18 years old": "Vous devez avoir au moins 18 ans.",
+  "first name must contain 1 to 40 letters": "Le prénom doit contenir entre 1 et 40 lettres.",
+  "birthdate must use the YYYY-MM-DD format": "Date de naissance invalide.",
+  "birthdate is not plausible": "Date de naissance invalide.",
+  "a profile can hold up to 6 photos": "Vous pouvez ajouter 6 photos maximum.",
+  "only JPEG, PNG and WebP images are accepted": "Formats acceptés : JPEG, PNG ou WebP.",
+  "image must be at least 200x200 pixels": "La photo doit mesurer au moins 200 × 200 pixels.",
+  "photo must be 10 MB or smaller": "La photo ne doit pas dépasser 10 Mo.",
+  "conversation not available": "Cette conversation n'est plus disponible.",
+  "this profile is not available": "Ce profil n'est plus disponible.",
+  "you already answered this profile": "Vous avez déjà répondu à ce profil.",
+  "complete your profile (with at least one photo) to discover members":
+    "Complétez votre profil (avec au moins une photo) pour découvrir des membres."
+};
+
+function translateError(message: string): string {
+  return errorTranslations[message] ?? message;
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const useAuth = options.auth !== false;
+  let res: Response;
+  try {
+    res = await rawFetch(path, options, useAuth ? (getTokensSnapshot()?.accessToken ?? null) : null);
+    if (res.status === 401 && useAuth && (await refreshTokens())) {
+      res = await rawFetch(path, options, getTokensSnapshot()?.accessToken ?? null);
+    }
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    const aborted = (err as { name?: string }).name === "AbortError";
+    const message = aborted
+      ? "La requête a pris trop de temps. Vérifiez votre connexion."
+      : "Connexion impossible au serveur. Vérifiez votre réseau.";
+    if (!options.signal?.aborted) {
+      showGlobalError(message);
+    }
+    throw new ApiError(0, message);
+  }
+
+  if (!res.ok) {
+    const message = await readError(res);
+    if (res.status === 401 && useAuth) {
+      await clearTokens();
+      sessionExpiredHandler?.();
+      throw new ApiError(401, "Votre session a expiré. Reconnectez-vous.");
+    }
+    if (res.status >= 500) {
+      showGlobalError("Le serveur rencontre un problème. Réessayez dans un instant.");
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** Builds a multipart body for a local image (native file URI or web blob URI). */
+export async function imageFormData(uri: string): Promise<FormData> {
+  const form = new FormData();
+  if (Platform.OS === "web") {
+    const blob = await (await fetch(uri)).blob();
+    form.append("photo", blob, "photo.jpg");
+  } else {
+    // React Native's FormData accepts { uri, name, type } descriptors.
+    form.append("photo", { uri, name: "photo.jpg", type: "image/jpeg" } as unknown as Blob);
+  }
+  return form;
 }

@@ -1,4 +1,4 @@
-import React, { type ReactNode } from "react";
+import React from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -6,165 +6,128 @@ import {
   View,
   type PressableProps,
   type StyleProp,
-  type TextStyle,
   type ViewStyle
 } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { Text } from "./Text";
-import { colors, controls, radii, shadows, spacing } from "./tokens";
+import { colors, layout, radii, shadows, spacing } from "./tokens";
 
-export type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "destructive" | "success";
-export type ButtonSize = "sm" | "md" | "lg";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+type IconName = React.ComponentProps<typeof Ionicons>["name"];
 
-export type ButtonProps = Omit<PressableProps, "children" | "style"> & {
-  children?: ReactNode;
-  label?: string;
-  loading?: boolean;
+export type ButtonProps = Omit<PressableProps, "style" | "children"> & {
+  label: string;
   variant?: ButtonVariant;
-  size?: ButtonSize;
-  fullWidth?: boolean;
+  loading?: boolean;
+  icon?: IconName;
+  compact?: boolean;
   style?: StyleProp<ViewStyle>;
-  textStyle?: StyleProp<TextStyle>;
 };
 
-const styles = StyleSheet.create({
-  base: {
-    borderRadius: radii.lg,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  fullWidth: {
-    width: "100%"
-  },
-  small: {
-    minHeight: controls.button.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm
-  },
-  medium: {
-    minHeight: controls.button.md,
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.md
-  },
-  large: {
-    minHeight: controls.button.lg,
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.lg
-  },
-  primary: {
-    backgroundColor: colors.text,
-    ...shadows.card
-  },
-  secondary: {
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder
-  },
-  destructive: {
-    backgroundColor: colors.danger,
-    borderWidth: 1,
-    borderColor: colors.danger
-  },
-  success: {
-    backgroundColor: colors.success,
-    borderWidth: 1,
-    borderColor: colors.success
-  },
-  outline: {
-    backgroundColor: colors.backgroundElevated,
-    borderWidth: 1,
-    borderColor: colors.border
-  },
-  ghost: {
-    backgroundColor: "transparent"
-  },
-  disabled: {
-    opacity: 0.55
-  },
-  pressed: {
-    opacity: 0.9
-  },
-  content: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm
-  }
-});
-
-const sizeStyles: Record<ButtonSize, ViewStyle> = {
-  sm: styles.small,
-  md: styles.medium,
-  lg: styles.large
+const palette: Record<ButtonVariant, { bg: string; fg: string; border: string }> = {
+  primary: { bg: colors.primary, fg: colors.onPrimary, border: colors.primary },
+  secondary: { bg: colors.surfaceMuted, fg: colors.text, border: colors.border },
+  ghost: { bg: colors.transparent, fg: colors.textMuted, border: colors.transparent },
+  danger: { bg: colors.dangerSoft, fg: colors.danger, border: colors.dangerBorder }
 };
 
-const variantStyles: Record<ButtonVariant, ViewStyle> = {
-  primary: styles.primary,
-  secondary: styles.secondary,
-  destructive: styles.destructive,
-  success: styles.success,
-  outline: styles.outline,
-  ghost: styles.ghost
-};
-
-const textToneByVariant: Record<ButtonVariant, "default" | "inverse" | "primary" | "secondary"> = {
-  primary: "inverse",
-  secondary: "primary",
-  destructive: "inverse",
-  success: "inverse",
-  outline: "default",
-  ghost: "secondary"
-};
-
-const spinnerColorByVariant: Record<ButtonVariant, string> = {
-  primary: colors.inverse,
-  secondary: colors.primary,
-  destructive: colors.inverse,
-  success: colors.inverse,
-  outline: colors.secondary,
-  ghost: colors.secondary
-};
-
-export function Button({
-  children,
-  disabled,
-  fullWidth = false,
-  label,
-  loading = false,
-  size = "md",
-  style,
-  textStyle,
-  variant = "primary",
-  ...props
-}: ButtonProps) {
-  const buttonDisabled = disabled || loading;
-  const textTone = textToneByVariant[variant];
-  const labelNode = typeof children === "string" ? children : label;
-
+export function Button({ label, variant = "primary", loading, icon, compact, disabled, style, ...props }: ButtonProps) {
+  const p = palette[variant];
+  const isDisabled = disabled || loading;
   return (
     <Pressable
       accessibilityRole="button"
-      disabled={buttonDisabled}
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !!isDisabled, busy: !!loading }}
+      disabled={isDisabled}
       style={({ pressed }) => [
         styles.base,
-        sizeStyles[size],
-        variantStyles[variant],
-        fullWidth ? styles.fullWidth : null,
-        buttonDisabled ? styles.disabled : null,
+        compact ? styles.compact : null,
+        { backgroundColor: p.bg, borderColor: p.border },
+        variant === "primary" && !isDisabled ? shadows.glow : null,
         pressed ? styles.pressed : null,
+        isDisabled ? styles.disabled : null,
         style
       ]}
       {...props}
     >
       <View style={styles.content}>
-        {loading ? <ActivityIndicator color={spinnerColorByVariant[variant]} size="small" /> : null}
-        {labelNode ? (
-          <Text style={textStyle} tone={textTone} variant="button" weight="bold">
-            {labelNode}
-          </Text>
-        ) : (
-          children
-        )}
+        {loading ? (
+          <ActivityIndicator color={p.fg} size="small" />
+        ) : icon ? (
+          <Ionicons color={p.fg} name={icon} size={18} />
+        ) : null}
+        <Text style={{ color: p.fg }} variant="label">
+          {label}
+        </Text>
       </View>
     </Pressable>
   );
 }
+
+export type IconButtonProps = Omit<PressableProps, "style" | "children"> & {
+  icon: IconName;
+  accessibilityLabel: string;
+  size?: number;
+  color?: string;
+  background?: string;
+  style?: StyleProp<ViewStyle>;
+};
+
+export function IconButton({
+  icon,
+  size = 22,
+  color = colors.text,
+  background = colors.surfaceMuted,
+  style,
+  ...props
+}: IconButtonProps) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      hitSlop={8}
+      style={({ pressed }) => [
+        styles.icon,
+        { backgroundColor: background, width: size + 24, height: size + 24 },
+        pressed ? styles.pressed : null,
+        props.disabled ? styles.disabled : null,
+        style
+      ]}
+      {...props}
+    >
+      <Ionicons color={color} name={icon} size={size} />
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  base: {
+    minHeight: layout.touchTarget + 4,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    paddingHorizontal: spacing.xl,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  compact: {
+    minHeight: 40,
+    paddingHorizontal: spacing.lg
+  },
+  content: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm
+  },
+  pressed: {
+    opacity: 0.85,
+    transform: [{ scale: 0.98 }]
+  },
+  disabled: {
+    opacity: 0.5
+  },
+  icon: {
+    borderRadius: radii.pill,
+    alignItems: "center",
+    justifyContent: "center"
+  }
+});
