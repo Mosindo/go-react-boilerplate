@@ -29,6 +29,12 @@ var (
 	ErrInvalidEmail        = errors.New("invalid email address")
 )
 
+// dummyPasswordHash is a bcrypt hash (DefaultCost) of a random value.
+var dummyPasswordHash = func() []byte {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing-equalization"), bcrypt.DefaultCost)
+	return hash
+}()
+
 const (
 	resetCodeTTL         = 30 * time.Minute
 	resetCodeMaxAttempts = 5
@@ -114,6 +120,9 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ipAddre
 	stored, err := s.repo.GetUserAuthByEmail(ctx, normalizedEmail)
 	if err != nil {
 		if errors.Is(err, ErrRepositoryNotFound) {
+			// Spend the same bcrypt time as for a real account so response
+			// timing does not reveal which emails are registered.
+			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
 			return Tokens{}, User{}, ErrInvalidCredentials
 		}
 		return Tokens{}, User{}, err
