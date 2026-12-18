@@ -46,6 +46,22 @@ type Repository interface {
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error)
 	RotateSessionToken(ctx context.Context, sessionID, nextTokenHash, userAgent, ipAddress string, expiresAt, usedAt time.Time) (StoredSession, error)
 	RevokeSessionByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
+	TouchLastActive(ctx context.Context, userID string) error
+	GetPasswordHash(ctx context.Context, userID string) (string, error)
+	UpdatePassword(ctx context.Context, userID, passwordHash, keepSessionID string) error
+	LatestResetCreatedAt(ctx context.Context, userID string) (*time.Time, error)
+	CreatePasswordReset(ctx context.Context, userID, codeHash string, expiresAt time.Time) error
+	ActivePasswordReset(ctx context.Context, userID string) (StoredPasswordReset, error)
+	IncrementResetAttempts(ctx context.Context, resetID string) error
+	CompletePasswordReset(ctx context.Context, resetID, userID, passwordHash string) error
+	DeleteUser(ctx context.Context, userID string) error
+	SessionActive(ctx context.Context, sessionID, userID string) (bool, error)
+}
+
+type StoredPasswordReset struct {
+	ID       string
+	CodeHash string
+	Attempts int
 }
 
 type PGRepository struct {
@@ -239,4 +255,149 @@ func nullableIP(value string) any {
 		return nil
 	}
 	return ip.String()
+}
+
+func (r *PGRepository) TouchLastActive(ctx context.Context, userID string) error {
+	_, err := r.dbPool.Exec(ctx, `UPDATE users SET last_active_at = NOW() WHERE id = $1`, userID)
+	return err
+}
+
+func (r *PGRepository) GetPasswordHash(ctx context.Context, userID string) (string, error) {
+	var hash string
+	err := r.dbPool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, userID).Scan(&hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrRepositoryNotFound
+	}
+	return hash, err
+}
+
+func (r *PGRepository) UpdatePassword(ctx context.Context, userID, passwordHash, keepSessionID string) error {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1`, userID, passwordHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE sessions SET revoked_at = NOW()
+		WHERE user_id = $1 AND revoked_at IS NULL AND id::text <> $2
+	`, userID, keepSessionID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PGRepository) LatestResetCreatedAt(ctx context.Context, userID string) (*time.Time, error) {
+	var createdAt *time.Time
+	err := r.dbPool.QueryRow(ctx, `SELECT MAX(created_at) FROM password_resets WHERE user_id = $1`, userID).Scan(&createdAt)
+	return createdAt, err
+}
+
+func (r *PGRepository) CreatePasswordReset(ctx context.Context, userID, codeHash string, expiresAt time.Time) error {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Only the latest code is valid.
+	if _, err := tx.Exec(ctx, `UPDATE password_resets SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO password_resets (user_id, code_hash, expires_at) VALUES ($1, $2, $3)
+	`, userID, codeHash, expiresAt); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PGRepository) ActivePasswordReset(ctx context.Context, userID string) (StoredPasswordReset, error) {
+	var reset StoredPasswordReset
+	err := r.dbPool.QueryRow(ctx, `
+		SELECT id, code_hash, attempts
+		FROM password_resets
+		WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, userID).Scan(&reset.ID, &reset.CodeHash, &reset.Attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StoredPasswordReset{}, ErrRepositoryNotFound
+	}
+	return reset, err
+}
+
+func (r *PGRepository) IncrementResetAttempts(ctx context.Context, resetID string) error {
+	_, err := r.dbPool.Exec(ctx, `UPDATE password_resets SET attempts = attempts + 1 WHERE id = $1`, resetID)
+	return err
+}
+
+func (r *PGRepository) CompletePasswordReset(ctx context.Context, resetID, userID, passwordHash string) error {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE password_resets SET used_at = NOW() WHERE id = $1 AND used_at IS NULL`, resetID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRepositoryNotFound
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1`, userID, passwordHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// DeleteUser removes the account. Foreign keys cascade to profile, photos,
+// preferences, interests, swipes, matches, blocks, sessions, notifications and
+// sent messages; direct conversations are deleted for both members and
+// notifications that point at the deleted member are removed.
+func (r *PGRepository) DeleteUser(ctx context.Context, userID string) error {
+	tx, err := r.dbPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM conversations c
+		WHERE c.kind = 'direct'
+		  AND EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id = c.id AND cp.user_id = $1)
+	`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM notifications WHERE data->>'userId' = $1::text`, userID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRepositoryNotFound
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PGRepository) SessionActive(ctx context.Context, sessionID, userID string) (bool, error) {
+	var active bool
+	err := r.dbPool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM sessions
+			WHERE id = $1::uuid AND user_id = $2::uuid AND revoked_at IS NULL AND expires_at > NOW()
+		)
+	`, sessionID, userID).Scan(&active)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+			return false, nil
+		}
+	}
+	return active, err
 }

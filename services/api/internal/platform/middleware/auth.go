@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -9,7 +10,13 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func RequireUser(secret []byte) gin.HandlerFunc {
+// SessionValidator reports whether the session behind an access token is still
+// active (not revoked, not expired, user still exists). It lets logout,
+// password resets and account deletion take effect immediately instead of
+// waiting for the access token to expire.
+type SessionValidator func(ctx context.Context, sessionID, userID string) (bool, error)
+
+func RequireUser(secret []byte, validateSession SessionValidator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tokenString := bearerToken(c.GetHeader("Authorization"))
 		if tokenString == "" {
@@ -54,6 +61,18 @@ func RequireUser(secret []byte) gin.HandlerFunc {
 		if !ok {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
 			return
+		}
+
+		if validateSession != nil {
+			active, err := validateSession(c.Request.Context(), sessionID, userID)
+			if err != nil {
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "could not validate session"})
+				return
+			}
+			if !active {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session expired"})
+				return
+			}
 		}
 
 		c.Set("userID", userID)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"example.com/api/internal/platform/httpx"
 	"example.com/api/internal/platform/logger"
 	"github.com/gin-gonic/gin"
 )
@@ -31,6 +32,9 @@ func (h *Handler) Register(c *gin.Context) {
 		case errors.Is(err, ErrEmailExists):
 			status = http.StatusConflict
 			c.JSON(status, gin.H{"error": "email already exists"})
+		case errors.Is(err, ErrWeakPassword), errors.Is(err, ErrInvalidEmail):
+			status = http.StatusBadRequest
+			c.JSON(status, gin.H{"error": err.Error()})
 		default:
 			c.JSON(status, gin.H{"error": "could not create user"})
 		}
@@ -181,4 +185,72 @@ func (h *Handler) Me(c *gin.Context) {
 		OrganizationID: user.OrganizationID,
 		CreatedAt:      user.CreatedAt,
 	})
+}
+
+func (h *Handler) ForgotPassword(c *gin.Context) {
+	var req ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.Fail(c, http.StatusBadRequest, "auth.forgot.bind", "invalid request", err)
+		return
+	}
+	if err := h.service.ForgotPassword(c.Request.Context(), req.Email); err != nil {
+		httpx.Fail(c, http.StatusInternalServerError, "auth.forgot", "could not start account recovery", err)
+		return
+	}
+	// Same answer whether or not the email exists.
+	c.JSON(http.StatusAccepted, gin.H{"status": "if this email is registered, a code has been sent"})
+}
+
+func (h *Handler) ResetPassword(c *gin.Context) {
+	var req ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.Fail(c, http.StatusBadRequest, "auth.reset.bind", "invalid request", err)
+		return
+	}
+	if err := h.service.ResetPassword(c.Request.Context(), req.Email, req.Code, req.NewPassword); err != nil {
+		h.failAccount(c, "auth.reset", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) ChangePassword(c *gin.Context) {
+	var req ChangePasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.Fail(c, http.StatusBadRequest, "auth.change_password.bind", "invalid request", err)
+		return
+	}
+	err := h.service.ChangePassword(c.Request.Context(), httpx.UserID(c), c.GetString("sessionID"), req.CurrentPassword, req.NewPassword)
+	if err != nil {
+		h.failAccount(c, "auth.change_password", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) DeleteAccount(c *gin.Context) {
+	var req DeleteAccountRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.Fail(c, http.StatusBadRequest, "auth.delete.bind", "invalid request", err)
+		return
+	}
+	if err := h.service.DeleteAccount(c.Request.Context(), httpx.UserID(c), req.Password); err != nil {
+		h.failAccount(c, "auth.delete", err)
+		return
+	}
+	logger.LogHandlerEvent(c, "auth.delete.success", http.StatusNoContent, nil)
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) failAccount(c *gin.Context, operation string, err error) {
+	switch {
+	case errors.Is(err, ErrWeakPassword), errors.Is(err, ErrInvalidResetCode):
+		httpx.Fail(c, http.StatusBadRequest, operation, err.Error(), nil)
+	case errors.Is(err, ErrInvalidCredentials):
+		httpx.Fail(c, http.StatusForbidden, operation, "incorrect password", nil)
+	case errors.Is(err, ErrUserNotFound):
+		httpx.Fail(c, http.StatusUnauthorized, operation, "user not found", nil)
+	default:
+		httpx.Fail(c, http.StatusInternalServerError, operation, "could not update account", err)
+	}
 }
