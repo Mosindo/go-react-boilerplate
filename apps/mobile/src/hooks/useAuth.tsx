@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import * as authApi from "../api/auth";
 import { onSessionExpired } from "../api/client";
 import type { AuthSession, AuthUser } from "../api/types";
+import { resetDeck } from "../screens/discover/deckStore";
 import { showToast } from "../shared/feedback";
 import { clearTokens, getTokensSnapshot, restoreTokens, saveTokens, useTokens } from "../store/tokenStore";
 import { normalizeEmail } from "../utils/validation";
@@ -22,6 +23,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 async function applySession(session: AuthSession) {
   queryClient.clear();
+  resetDeck();
   await saveTokens({ accessToken: session.accessToken, refreshToken: session.refreshToken });
   queryClient.setQueryData(queryKeys.me, session.user);
 }
@@ -37,6 +39,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     onSessionExpired(() => {
       queryClient.clear();
+      resetDeck();
       showToast("Votre session a expiré. Reconnectez-vous.", "info");
     });
     return () => {
@@ -69,6 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const endSession = useCallback(async () => {
     await clearTokens();
     queryClient.clear();
+    resetDeck();
   }, []);
 
   const signOut = useCallback(async () => {

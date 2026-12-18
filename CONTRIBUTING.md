@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to `go-react-saas`.
+Thanks for contributing to Lueur.
 
 ## Ground Rules
 
@@ -35,7 +35,7 @@ Use short, descriptive branch names:
 - `feat/user-profiles`
 - `fix/chat-pagination`
 - `docs/architecture-update`
-- `chore/qa-lite-cleanup`
+- `chore/qa-cleanup`
 
 For automated agent work, use the `codex/` prefix.
 
@@ -84,14 +84,17 @@ go build ./cmd/api
 
 ```bash
 cd apps/mobile
-npx tsc --noEmit
+npm run typecheck && npm run lint && npm run format:check && npm test
 ```
 
-If the change touches integrated flows, also run:
+Or run the whole gate (backend + mobile + API smoke test when an API is running):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\qa-lite.ps1 -ApiBaseUrl http://localhost:18080
+```bash
+DATABASE_URL='postgresql://app:app@localhost:5432/app?sslmode=disable' ./scripts/qa.sh
+# Windows: powershell -ExecutionPolicy Bypass -File .\scripts\qa.ps1 -ApiBaseUrl http://localhost:18080
 ```
+
+If the change touches the critical flow, also run the browser E2E (`npm run e2e:web`, see README).
 
 ## Documentation Expectations
 
