@@ -2,118 +2,75 @@ package notifications
 
 import (
 	"context"
-	"errors"
-	"strings"
+	"log"
 	"unicode/utf8"
-)
 
-var (
-	ErrTypeRequired  = errors.New("notification type required")
-	ErrTitleRequired = errors.New("notification title required")
-	ErrBodyRequired  = errors.New("notification body required")
-	ErrTypeTooLong   = errors.New("notification type too long")
-	ErrTitleTooLong  = errors.New("notification title too long")
-	ErrBodyTooLong   = errors.New("notification body too long")
+	"example.com/api/internal/platform/realtime"
 )
 
 type Service struct {
-	repo Repository
+	repo      Repository
+	publisher realtime.Publisher
 }
 
-const (
-	defaultNotificationsLimit = 20
-	maxNotificationsLimit     = 100
-	maxNotificationTypeRunes  = 64
-	maxNotificationTitleRunes = 160
-	maxNotificationBodyRunes  = 1000
-)
-
-func NewService(repo Repository) *Service {
-	return &Service{repo: repo}
+func NewService(repo Repository, publisher realtime.Publisher) *Service {
+	return &Service{repo: repo, publisher: publisher}
 }
 
-func (s *Service) ListByUser(ctx context.Context, userID string, limit, offset int) ([]Notification, error) {
-	normalizedLimit := normalizeNotificationsLimit(limit)
-	normalizedOffset := normalizeNotificationsOffset(offset)
-	notifications, err := s.repo.ListNotifications(ctx, userID, normalizedLimit, normalizedOffset)
+// List returns one page plus whether more items exist.
+func (s *Service) List(ctx context.Context, userID string, limit, offset int) ([]Notification, bool, error) {
+	items, err := s.repo.List(ctx, userID, limit+1, offset)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-
-	payload := make([]Notification, 0, len(notifications))
-	for _, notification := range notifications {
-		payload = append(payload, mapStoredNotification(notification))
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
 	}
-	return payload, nil
-}
-
-func (s *Service) Create(ctx context.Context, userID, kind, title, body string) (Notification, error) {
-	normalizedType := strings.TrimSpace(kind)
-	if normalizedType == "" {
-		return Notification{}, ErrTypeRequired
-	}
-	if utf8.RuneCountInString(normalizedType) > maxNotificationTypeRunes {
-		return Notification{}, ErrTypeTooLong
-	}
-	normalizedTitle := strings.TrimSpace(title)
-	if normalizedTitle == "" {
-		return Notification{}, ErrTitleRequired
-	}
-	if utf8.RuneCountInString(normalizedTitle) > maxNotificationTitleRunes {
-		return Notification{}, ErrTitleTooLong
-	}
-	normalizedBody := strings.TrimSpace(body)
-	if normalizedBody == "" {
-		return Notification{}, ErrBodyRequired
-	}
-	if utf8.RuneCountInString(normalizedBody) > maxNotificationBodyRunes {
-		return Notification{}, ErrBodyTooLong
-	}
-
-	notification, err := s.repo.CreateNotification(ctx, userID, normalizedType, normalizedTitle, normalizedBody)
-	if err != nil {
-		return Notification{}, err
-	}
-	return mapStoredNotification(notification), nil
+	return items, hasMore, nil
 }
 
 func (s *Service) MarkRead(ctx context.Context, userID, notificationID string) (Notification, error) {
-	notification, err := s.repo.MarkRead(ctx, userID, notificationID)
-	if err != nil {
-		if errors.Is(err, ErrNotificationNotFound) {
-			return Notification{}, ErrNotificationNotFound
+	return s.repo.MarkRead(ctx, userID, notificationID)
+}
+
+func (s *Service) MarkAllRead(ctx context.Context, userID string) error {
+	return s.repo.MarkAllRead(ctx, userID)
+}
+
+func (s *Service) Badges(ctx context.Context, userID string) (Badges, error) {
+	return s.repo.Badges(ctx, userID)
+}
+
+// MatchCreated notifies both users of a new mutual match.
+func (s *Service) MatchCreated(ctx context.Context, matchID string, userIDs [2]string, firstNames [2]string) {
+	for i, userID := range userIDs {
+		other := firstNames[1-i]
+		n, err := s.repo.Create(ctx, userID, TypeMatch, "Nouveau match", "Vous et "+other+" vous plaisez mutuellement.", &matchID)
+		if err != nil {
+			log.Printf(`{"event":"notification_create_error","error":%q}`, err.Error())
+			continue
 		}
-		return Notification{}, err
-	}
-	return mapStoredNotification(notification), nil
-}
-
-func mapStoredNotification(notification StoredNotification) Notification {
-	return Notification{
-		ID:        notification.ID,
-		UserID:    notification.UserID,
-		Type:      notification.Type,
-		Title:     notification.Title,
-		Body:      notification.Body,
-		IsRead:    notification.IsRead,
-		CreatedAt: notification.CreatedAt,
-		ReadAt:    notification.ReadAt,
+		s.publisher.Publish(ctx, []string{userID}, realtime.Event{Type: "notification.new", Data: n})
 	}
 }
 
-func normalizeNotificationsLimit(limit int) int {
-	if limit <= 0 {
-		return defaultNotificationsLimit
+// MessageReceived records (or refreshes) the unread message notification.
+func (s *Service) MessageReceived(ctx context.Context, recipientID, matchID, senderName, body string) {
+	preview := body
+	if utf8.RuneCountInString(preview) > 80 {
+		preview = string([]rune(preview)[:80]) + "…"
 	}
-	if limit > maxNotificationsLimit {
-		return maxNotificationsLimit
+	n, err := s.repo.UpsertUnreadMessage(ctx, recipientID, matchID, "Message de "+senderName, preview)
+	if err != nil {
+		log.Printf(`{"event":"notification_upsert_error","error":%q}`, err.Error())
+		return
 	}
-	return limit
+	s.publisher.Publish(ctx, []string{recipientID}, realtime.Event{Type: "notification.new", Data: n})
 }
 
-func normalizeNotificationsOffset(offset int) int {
-	if offset < 0 {
-		return 0
+func (s *Service) ConversationRead(ctx context.Context, userID, matchID string) {
+	if err := s.repo.MarkMatchMessagesRead(ctx, userID, matchID); err != nil {
+		log.Printf(`{"event":"notification_mark_read_error","error":%q}`, err.Error())
 	}
-	return offset
 }
