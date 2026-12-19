@@ -1,30 +1,27 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Lueur
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is **Lueur**, a free dating application (Go API + Expo app), built on what was the
+`go-react-saas` boilerplate. The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+A dating app that is 100% free for its users: no subscription, no paywall, no paid boost, no artificial
+like limit, no mandatory ads. Never reintroduce monetisation features without an explicit founder decision.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
-
-Core reusable modules:
-- auth
-- users
-- posts
-- comments
-- chat
+Core modules:
+- auth (sessions, password reset, account deletion)
+- profiles (profile, preferences, interests, privacy settings, approximate location)
+- photos (upload, re-encoding, ordering, signed media URLs)
+- discovery (eligibility, ranking, swipes, matching)
+- matches (conversations, messages, read receipts)
+- safety (blocks, reports)
 - notifications
-- files
+- realtime (WebSocket fan-out, platform layer)
+
+Privacy rules: never expose e-mail, birthdate, exact coordinates or another user's photos without
+authorisation; distances are rounded; location is stored rounded to ~1 km.
 
 ---
 
@@ -55,21 +52,24 @@ Core reusable modules:
 
 Target structure:
 
-`cmd/api/main.go`  
+`cmd/api/main.go` (API), `cmd/seed/main.go` (demo data)  
 `internal/`
 - `platform/`
   - `config/`
   - `db/`
   - `middleware/`
   - `logger/`
-  - `errors/`
+  - `handlers/` (health)
+  - `httpx/` (shared JSON errors and param validation)
+  - `authtoken/`, `media/`, `storage/`, `imaging/`, `mailer/`, `realtime/`
+- `app/` (composition root used by `cmd/api` and integration tests)
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
-  - `chat/`
-  - `posts/`
-  - `comments/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
+  - `matches/`
+  - `safety/`
   - `notifications/`
 
 Each feature should contain:
@@ -129,13 +129,14 @@ Secrets:
 - Keep common API paths O(n) over page size
 
 Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `users.email` (unique)
+- `swipes (swiper_id, target_id)` (primary key) and `swipes (target_id, swiper_id) WHERE like`
+- `matches (user_a_id, user_b_id)` (unique)
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)` (unique)
+- `blocks (blocker_id, blocked_id)` and `blocks (blocked_id, blocker_id)`
 
 ---
 
@@ -150,13 +151,15 @@ Before any backend delivery:
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests (`services/api/internal/app/app_integration_test.go`, need `DATABASE_URL_TEST`) to keep healthy:
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth (`/auth/*`, `/me`, password reset, account deletion)
+- Profiles and photos (`/profile/me*`, `/media/photos/:id`)
+- Discovery and matching (`/discovery`, `/swipes`)
+- Chat and permissions (`/matches/*`)
+- Realtime (`/realtime/ticket`, `/realtime`)
+- Safety (`/blocks`, `/reports`)
+- Notifications (`/notifications`, `/badges`)
 
 ---
 
@@ -171,15 +174,15 @@ Mandatory rules to avoid recurring environment issues:
   - `netstat -ano | findstr :<PORT_HOST_API>`
   - `curl http://<LAN_IP>:<PORT_HOST_API>/health`
 - If a conflict is detected, change the Docker host port (example: `18080:8080`) and align:
-  - `infra/docker-compose.yml`
+  - `docker-compose.yml`
   - mobile API fallback
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
   - register
-  - login
-  - users load
-  - posts load
+  - onboarding (profile + photo)
+  - discovery loads
+  - like -> match
   - chat send/read
   - notifications read flow
 
@@ -207,7 +210,7 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Adding paid features, paywalls or ads without an explicit founder decision
 
 ---
 

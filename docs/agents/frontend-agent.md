@@ -3,7 +3,7 @@
 ## Responsibility
 
 - Integrate React Query into the mobile frontend
-- Implement auth hooks such as `useAuth`, `useLogin`, `useRegister`, and `useCurrentUser`
+- Maintain session state (`src/session/SessionProvider.tsx`) and React Query hooks (`src/hooks/queries.ts`)
 - Connect hooks through the existing API client abstraction
 - Handle loading, error, and session state coherently
 
@@ -12,7 +12,7 @@
 - Must use the existing API client layer
 - No direct `fetch` calls from screens or components
 - Shared logic belongs in reusable hooks/modules, not screens
-- Must preserve existing navigation and working chat behavior
+- Must preserve existing navigation, realtime chat and onboarding behavior
 
 ## Allowed Actions
 
