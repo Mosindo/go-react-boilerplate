@@ -1,12 +1,45 @@
 {
   "expo": {
-    "name": "Mobile",
-    "slug": "mobile",
+    "name": "Meetsme",
+    "slug": "meetsme",
+    "scheme": "meetsme",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
-    "assetBundlePatterns": [
-      "**/*"
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FBF6F0",
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "app.meetsme",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Meetsme a besoin d'accéder à vos photos pour les ajouter à votre profil.",
+        "NSCameraUsageDescription": "Meetsme a besoin de la caméra pour prendre une photo de profil.",
+        "NSLocationWhenInUseUsageDescription": "Meetsme utilise votre position approximative pour vous proposer des profils proches. Votre position exacte n'est jamais partagée."
+      }
+    },
+    "android": {
+      "package": "app.meetsme",
+      "permissions": ["ACCESS_COARSE_LOCATION"],
+      "blockedPermissions": ["ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Meetsme a besoin d'accéder à vos photos pour les ajouter à votre profil.",
+          "cameraPermission": "Meetsme a besoin de la caméra pour prendre une photo de profil."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Meetsme utilise votre position approximative pour vous proposer des profils proches. Votre position exacte n'est jamais partagée."
+        }
+      ]
     ]
   }
 }

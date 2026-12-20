@@ -129,7 +129,7 @@ locations). List queries are keyset-paginated and load photos/interests for a wh
 - Screens are grouped by flow (auth, onboarding, discover, likes, chats, profile/settings) and built from
   shared UI primitives with light/dark themes.
 
-See `apps/mobile/README.md` for frontend-specific details.
+See the "Frontend" section of the root README for screens and scripts.
 
 ## 5. Testing strategy
 
