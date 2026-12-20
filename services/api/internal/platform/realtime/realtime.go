@@ -43,12 +43,15 @@ type Nop struct{}
 func (Nop) Publish(string, Event) {}
 
 const (
-	authTimeout    = 10 * time.Second
-	writeTimeout   = 10 * time.Second
-	pongWait       = 60 * time.Second
-	pingInterval   = 30 * time.Second
-	sendBuffer     = 32
-	maxInboundSize = 4096
+	authTimeout     = 10 * time.Second
+	writeTimeout    = 10 * time.Second
+	pongWait        = 60 * time.Second
+	pingInterval    = 30 * time.Second
+	sendBuffer      = 32
+	maxInboundSize  = 4096
+	maxConnsPerUser = 10
+	// CloseTooManyConnections is sent when a user has too many open sockets.
+	CloseTooManyConnections = 4429
 	// CloseUnauthorized is sent when the auth handshake fails.
 	CloseUnauthorized = 4401
 )
@@ -137,13 +140,19 @@ func (h *Hub) ConnectionCount(userID string) int {
 	return len(h.clients[userID])
 }
 
-func (h *Hub) add(c *client) {
+// add registers a client; it refuses past maxConnsPerUser so a single
+// account cannot exhaust server resources.
+func (h *Hub) add(c *client) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.clients[c.userID] == nil {
 		h.clients[c.userID] = make(map[*client]struct{})
 	}
+	if len(h.clients[c.userID]) >= maxConnsPerUser {
+		return false
+	}
 	h.clients[c.userID][c] = struct{}{}
+	return true
 }
 
 func (h *Hub) remove(c *client) {
@@ -184,7 +193,10 @@ func (h *Hub) Handler(c *gin.Context) {
 	}
 
 	cl := &client{userID: claims.UserID, send: make(chan []byte, sendBuffer)}
-	h.add(cl)
+	if !h.add(cl) {
+		closeWith(conn, CloseTooManyConnections, "too many connections")
+		return
+	}
 
 	ready, _ := json.Marshal(Event{Type: "ready"})
 	cl.trySend(ready)
