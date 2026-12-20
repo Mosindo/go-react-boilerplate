@@ -9,8 +9,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /bin/api ./c
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /bin/seed ./cmd/seed
 
 FROM alpine:3.21
+# alpine ships ca-certificates-bundle, needed for SMTP over TLS.
 RUN addgroup -S app && adduser -S -G app app \
- && apk add --no-cache ca-certificates \
  && mkdir -p /data/uploads && chown -R app:app /data
 WORKDIR /app
 

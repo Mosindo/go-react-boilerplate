@@ -1,30 +1,29 @@
-# AGENTS.md - go-react-saas
+# AGENTS.md - Meetsme
 
-This repository is `go-react-saas`, a reusable fullstack boilerplate.
-The architecture must remain scalable, secure, maintainable, and easy to evolve across product types.
+This repository is Meetsme, a free dating app built on the `go-react-saas` architecture.
+The architecture must remain scalable, secure, maintainable, and easy to evolve.
 
 ---
 
 # PRODUCT GOAL
 
-This boilerplate must support building:
-- social networks
-- forums
-- SaaS products
-- marketplaces
-- community apps
+This repository is **Meetsme**, a free dating app (founder decision, December 2026).
+It started from the `go-react-saas` boilerplate and keeps its architecture.
 
-Keep the repository domain-agnostic by default.
-Avoid hardcoding product language tied to a single vertical unless explicitly requested.
+Product rules:
+- 100% free: no subscription, paywall, paid boost, artificial like limit or mandatory ads
+- adults only (18+), enforced server-side
+- privacy first: never expose exact location, strip photo metadata, signed photo URLs
+- safety first: block, report, account deletion with data removal
 
-Core reusable modules:
+Core modules:
 - auth
-- users
-- posts
-- comments
-- chat
+- profiles (profile, preferences, interests, location)
+- photos
+- discovery (feed, swipes, matching, likes received)
+- chat (match-scoped conversations, realtime)
+- safety (blocks, reports)
 - notifications
-- files
 
 ---
 
@@ -65,11 +64,11 @@ Target structure:
   - `errors/`
 - `features/`
   - `auth/`
-  - `users/`
-  - `files/`
+  - `profiles/`
+  - `photos/`
+  - `discovery/`
   - `chat/`
-  - `posts/`
-  - `comments/`
+  - `safety/`
   - `notifications/`
 
 Each feature should contain:
@@ -113,10 +112,12 @@ User input:
 
 Secrets:
 - Never hardcode secrets
-- Expected environment variables:
+- Expected environment variables (see `.env.example`):
   - `DATABASE_URL`
   - `JWT_SECRET`
   - `PORT` (default `8080`)
+  - `UPLOAD_DIR`, `PUBLIC_BASE_URL`, `MEDIA_SIGNING_SECRET`
+  - `SMTP_*` (required in production)
 
 ---
 
@@ -129,13 +130,13 @@ Secrets:
 - Keep common API paths O(n) over page size
 
 Required indexes:
-- `users.email`
-- `posts (author_id, created_at)`
-- `comments (post_id, created_at)`
+- `users.email` (unique)
+- `swipes (swiper_id, target_id)` (primary key) and likes by target
+- `matches (user_low_id, user_high_id)` (unique)
 - `conversation_participants (conversation_id, user_id)`
 - `messages (conversation_id, created_at)`
 - `notifications (user_id, created_at)`
-- `files (owner_user_id, created_at)`
+- `photos (user_id, position)` (unique)
 
 ---
 
@@ -150,13 +151,13 @@ Before any backend delivery:
 
 If tests fail: fix them before continuing.
 
-Integration tests to keep healthy:
+Integration tests to keep healthy (`services/api/internal/app`):
 - Health (`/health`)
-- Auth (`/auth/register`, `/auth/login`, `/me`)
-- Users (`/users`)
-- Posts (`/posts`)
-- Chat (`/chats`, `/chats/:userId/messages`)
-- Notifications (`/notifications`)
+- Auth and recovery (`/auth/*`, `/me`)
+- Profile and photos (`/profile`, `/profile/photos`, `/media/:key`)
+- Discovery and matching (`/discovery`, `/swipes`, `/likes/received`)
+- Chat (`/conversations`, `/conversations/:id/messages`, `/matches/:id`)
+- Safety (`/blocks`, `/reports`), account deletion, realtime (`/ws`)
 
 ---
 
@@ -176,10 +177,9 @@ Mandatory rules to avoid recurring environment issues:
   - startup scripts
   - README
 - A frontend is only "ready" after a real smoke test:
-  - register
-  - login
-  - users load
-  - posts load
+  - register and onboarding (profile + photo)
+  - discovery loads
+  - like → match
   - chat send/read
   - notifications read flow
 
@@ -207,7 +207,7 @@ Mandatory rules to avoid recurring environment issues:
 - File deletion without validation
 - Implicit architecture change
 - Mixing `net/http` and Gin
-- Reintroducing product-specific naming into shared modules without approval
+- Adding paid features, paywalls or artificial limits
 
 ---
 
