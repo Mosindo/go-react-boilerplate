@@ -61,7 +61,7 @@ données. Les signalements gardent une ligne avec références mises à `NULL`.
 | `users` | email unique, normalisé (`CHECK email = lower(btrim(email))`) | `users_email_key` |
 | `sessions` | hash SHA-256 du refresh token unique, révocation, expiration | `(user_id, created_at)`, actives par expiration |
 | `password_reset_codes` | hash du code, tentatives, expiration, usage | `(user_id, created_at)` |
-| `profiles` | PK `user_id` ; prénom 1–40, bio ≤ 500, genre ∈ {woman, man, nonbinary}, **majeur** (`CHECK birthdate <= today - 18 ans`), lat/lon ensemble ou nuls | `(gender, birthdate) WHERE is_visible`, `(latitude, longitude)`, `last_active_at` |
+| `profiles` | PK `user_id` ; prénom 1–40, bio ≤ 500, genre ∈ {woman, man, nonbinary}, **majeur** (`CHECK birthdate <= today - 18 ans`), lat/lon ensemble ou nuls ; `is_visible` (pause choisie) distinct de `moderation_hidden_at` (retrait par la modération) | `(gender, birthdate) WHERE is_visible`, `(latitude, longitude)`, `last_active_at` |
 | `preferences` | genres recherchés ⊂ valeurs autorisées, 18 ≤ âge min ≤ âge max ≤ 99, distance 1–500 km | PK |
 | `interests` / `user_interests` | catalogue (slug unique) / PK `(user_id, interest_id)` | `(interest_id, user_id)` |
 | `photos` | clé de stockage unique, JPEG uniquement, position 0–5, `UNIQUE (user_id, position)` différable | via l'unicité |

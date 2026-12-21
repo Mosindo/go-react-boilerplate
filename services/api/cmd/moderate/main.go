@@ -55,7 +55,7 @@ func main() {
 		err = resolve(ctx, pool, args[0], args[1])
 	case "restore":
 		requireArgs(args, 1)
-		err = exec(ctx, pool, `UPDATE profiles SET is_visible = TRUE, updated_at = NOW() WHERE user_id = $1`, id(args[0]))
+		err = exec(ctx, pool, `UPDATE profiles SET moderation_hidden_at = NULL, updated_at = NOW() WHERE user_id = $1`, id(args[0]))
 	case "delete-user":
 		requireArgs(args, 1)
 		store, serr := storage.NewLocal(cfg.UploadDir)
@@ -95,7 +95,7 @@ func listReports(ctx context.Context, pool *pgxpool.Pool, status string, limit i
 		       COALESCE(ru.email, '(deleted)'), COALESCE(tu.email, '(deleted)'), COALESCE(tp.first_name, ''),
 		       COALESCE(r.reported_id::text, ''),
 		       (SELECT count(*) FROM reports o WHERE o.reported_id = r.reported_id AND o.status = 'open'),
-		       COALESCE(tp.is_visible, FALSE)
+		       COALESCE(tp.moderation_hidden_at IS NOT NULL, FALSE)
 		FROM reports r
 		LEFT JOIN users ru ON ru.id = r.reporter_id
 		LEFT JOIN users tu ON tu.id = r.reported_id
@@ -109,18 +109,18 @@ func listReports(ctx context.Context, pool *pgxpool.Pool, status string, limit i
 	}
 	defer rows.Close()
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "REPORT\tDATE\tSTATUS\tREASON\tREPORTED (ID / EMAIL / NAME)\tOPEN\tVISIBLE\tREPORTER\tDETAILS")
+	fmt.Fprintln(w, "REPORT\tDATE\tSTATUS\tREASON\tREPORTED (ID / EMAIL / NAME)\tOPEN\tHELD\tREPORTER\tDETAILS")
 	for rows.Next() {
 		var (
 			reportID, st, reason, details, reporter, reported, name, reportedID string
 			at                                                                  time.Time
 			open                                                                int
-			visible                                                             bool
+			held                                                                bool
 		)
-		if err := rows.Scan(&reportID, &at, &st, &reason, &details, &reporter, &reported, &name, &reportedID, &open, &visible); err != nil {
+		if err := rows.Scan(&reportID, &at, &st, &reason, &details, &reporter, &reported, &name, &reportedID, &open, &held); err != nil {
 			return err
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s %s %s\t%d\t%t\t%s\t%q\n", reportID, at.Format(time.RFC3339), st, reason, reportedID, reported, name, open, visible, reporter, details)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s %s %s\t%d\t%t\t%s\t%q\n", reportID, at.Format(time.RFC3339), st, reason, reportedID, reported, name, open, held, reporter, details)
 	}
 	if err := rows.Err(); err != nil {
 		return err

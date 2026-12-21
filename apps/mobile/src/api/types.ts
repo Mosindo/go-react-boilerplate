@@ -49,6 +49,8 @@ export type OwnProfile = {
   city: string;
   hasLocation: boolean;
   isVisible: boolean;
+  /** Set by moderation: hidden from discovery until a moderator lifts it. */
+  underReview: boolean;
   showDistance: boolean;
   interests: Interest[];
   photos: Photo[];

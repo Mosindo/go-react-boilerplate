@@ -30,7 +30,6 @@ type StoredSession struct {
 type ResetCode struct {
 	ID       string
 	CodeHash string
-	Attempts int
 }
 
 // MatchPartner identifies an active match that disappears with an account.
@@ -55,7 +54,8 @@ type Repository interface {
 	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error
 	CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time, minInterval time.Duration) (bool, error)
 	ActiveResetCode(ctx context.Context, userID string) (ResetCode, error)
-	IncrementResetAttempts(ctx context.Context, codeID string) error
+	ClaimResetAttempt(ctx context.Context, codeID string, maxAttempts int) (bool, error)
+	PurgeExpired(ctx context.Context) error
 	CompletePasswordReset(ctx context.Context, userID, codeID, passwordHash string) error
 	DeleteUser(ctx context.Context, userID string) (DeletedAccount, error)
 }
@@ -209,12 +209,12 @@ func (r *PGRepository) CreateResetCode(ctx context.Context, userID, codeHash str
 func (r *PGRepository) ActiveResetCode(ctx context.Context, userID string) (ResetCode, error) {
 	var code ResetCode
 	err := r.db.QueryRow(ctx, `
-		SELECT id, code_hash, attempts
+		SELECT id, code_hash
 		FROM password_reset_codes
 		WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
 		ORDER BY created_at DESC
 		LIMIT 1
-	`, userID).Scan(&code.ID, &code.CodeHash, &code.Attempts)
+	`, userID).Scan(&code.ID, &code.CodeHash)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ResetCode{}, errRepoNotFound
@@ -224,8 +224,22 @@ func (r *PGRepository) ActiveResetCode(ctx context.Context, userID string) (Rese
 	return code, nil
 }
 
-func (r *PGRepository) IncrementResetAttempts(ctx context.Context, codeID string) error {
-	_, err := r.db.Exec(ctx, `UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = $1`, codeID)
+// ClaimResetAttempt consumes one attempt before the code is compared, so
+// that parallel guesses cannot exceed maxAttempts.
+func (r *PGRepository) ClaimResetAttempt(ctx context.Context, codeID string, maxAttempts int) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = $1 AND attempts < $2
+	`, codeID, maxAttempts)
+	return tag.RowsAffected() == 1, err
+}
+
+// PurgeExpired deletes sessions and recovery codes that can no longer be
+// used; they hold IP addresses and user agents we have no reason to keep.
+func (r *PGRepository) PurgeExpired(ctx context.Context) error {
+	if _, err := r.db.Exec(ctx, `DELETE FROM sessions WHERE expires_at < NOW() OR revoked_at < NOW() - INTERVAL '1 day'`); err != nil {
+		return err
+	}
+	_, err := r.db.Exec(ctx, `DELETE FROM password_reset_codes WHERE expires_at < NOW() - INTERVAL '1 day'`)
 	return err
 }
 

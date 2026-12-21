@@ -26,6 +26,7 @@ import (
 type app struct {
 	router *gin.Engine
 	hub    *realtime.Hub
+	auth   *auth.Service
 }
 
 // newApp is the composition root: it wires platform services and features.
@@ -113,5 +114,5 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 		c.JSON(404, gin.H{"error": "route not found", "code": "not_found"})
 	})
 
-	return &app{router: r, hub: hub}, nil
+	return &app{router: r, hub: hub, auth: authService}, nil
 }

@@ -47,7 +47,15 @@ export default function MeScreen() {
         </Text>
       </Pressable>
 
-      {!p.isVisible ? (
+      {p.underReview ? (
+        <Card style={{ backgroundColor: colors.primarySoft, borderColor: colors.primarySoft, marginBottom: spacing.md }}>
+          <Text weight="semibold">Votre profil est en cours de vérification</Text>
+          <Text variant="label" tone="muted">
+            Suite à plusieurs signalements, il n’apparaît plus dans la découverte le temps qu’un modérateur l’examine. Vos conversations
+            restent accessibles.
+          </Text>
+        </Card>
+      ) : !p.isVisible ? (
         <Card style={{ backgroundColor: colors.primarySoft, borderColor: colors.primarySoft, marginBottom: spacing.md }}>
           <Text weight="semibold">Votre profil est en pause</Text>
           <Text variant="label" tone="muted">

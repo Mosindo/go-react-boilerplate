@@ -38,12 +38,14 @@ func RequestMetrics() gin.HandlerFunc {
 		c.Next()
 
 		path := c.FullPath()
-		if path == "" {
-			path = c.Request.URL.Path
-		}
 		latency := time.Since(start).Milliseconds()
 		status := c.Writer.Status()
 		method := c.Request.Method
+		if path == "" {
+			// Unknown routes share one entry: keying by raw URL or method
+			// would let anyone grow this map without bound.
+			method, path = "ANY", "unmatched"
+		}
 
 		key := metricKey{Method: method, Path: path, Status: status}
 		httpMetrics.mu.Lock()

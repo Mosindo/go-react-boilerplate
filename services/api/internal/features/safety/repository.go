@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"example.com/api/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -18,7 +19,7 @@ type Repository interface {
 	Block(ctx context.Context, blockerID, blockedID string) (endedMatchID *string, err error)
 	Unblock(ctx context.Context, blockerID, blockedID string) error
 	ListBlocks(ctx context.Context, blockerID string) ([]blockedRow, error)
-	Report(ctx context.Context, reporterID, reportedID, reason, details string) error
+	Report(ctx context.Context, reporterID, reportedID, reason, details string) (endedMatchID *string, err error)
 }
 
 type PGRepository struct {
@@ -48,6 +49,9 @@ func (r *PGRepository) Block(ctx context.Context, blockerID, blockedID string) (
 }
 
 func blockTx(ctx context.Context, tx pgx.Tx, blockerID, blockedID string) error {
+	if err := db.LockUserPair(ctx, tx, blockerID, blockedID); err != nil {
+		return err
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, blockedID).Scan(&exists); err != nil {
 		return err
@@ -105,34 +109,36 @@ func (r *PGRepository) ListBlocks(ctx context.Context, blockerID string) ([]bloc
 }
 
 // Report stores a moderation report (one per reporter/reported pair) and
-// blocks the reported user.
-func (r *PGRepository) Report(ctx context.Context, reporterID, reportedID, reason, details string) error {
+// blocks the reported user. It returns the match it ended, if any.
+func (r *PGRepository) Report(ctx context.Context, reporterID, reportedID, reason, details string) (*string, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	if err := blockTx(ctx, tx, reporterID, reportedID); err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := endMatchTx(ctx, tx, reporterID, reportedID); err != nil {
-		return err
+	matchID, err := endMatchTx(ctx, tx, reporterID, reportedID)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO reports (reporter_id, reported_id, reason, details) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (reporter_id, reported_id) WHERE reporter_id IS NOT NULL AND reported_id IS NOT NULL
 		DO UPDATE SET reason = EXCLUDED.reason, details = EXCLUDED.details, status = 'open', created_at = NOW()
 	`, reporterID, reportedID, reason, details); err != nil {
-		return err
+		return nil, err
 	}
 	// Safety net: a profile reported by several distinct members is hidden
-	// from discovery until a moderator reviews it (see cmd/moderate).
+	// from discovery until a moderator lifts the hold (see cmd/moderate). The hold is
+	// independent from is_visible, which the user controls.
 	if _, err := tx.Exec(ctx, `
-		UPDATE profiles SET is_visible = FALSE, updated_at = NOW()
-		WHERE user_id = $1 AND is_visible
+		UPDATE profiles SET moderation_hidden_at = NOW(), updated_at = NOW()
+		WHERE user_id = $1 AND moderation_hidden_at IS NULL
 		  AND (SELECT count(DISTINCT reporter_id) FROM reports WHERE reported_id = $1 AND status = 'open') >= $2
 	`, reportedID, AutoHideReportThreshold); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit(ctx)
+	return matchID, tx.Commit(ctx)
 }

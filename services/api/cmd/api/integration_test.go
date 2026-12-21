@@ -22,9 +22,11 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"example.com/api/internal/features/auth"
 	"example.com/api/internal/platform/config"
 	"example.com/api/internal/platform/db"
 	"github.com/gorilla/websocket"
@@ -472,6 +474,11 @@ func TestPhotosLifecycle(t *testing.T) {
 	// Replace keeps the position, delete compacts positions.
 	r = e.upload("PUT", "/me/photos/"+list.Photos[1].ID, u.Access, testPNG(t, 260, 260, 200))
 	e.expect(r, 200, "replace")
+	replacedID := list.Photos[1].ID
+	r.json(t, &list)
+	if list.Photos[1].ID == replacedID {
+		t.Fatal("a replaced photo needs a new URL, the previous one is cached by clients")
+	}
 	r = e.do("DELETE", "/me/photos/"+list.Photos[0].ID, u.Access, nil)
 	e.expect(r, 200, "delete")
 	r.json(t, &list)
@@ -779,6 +786,80 @@ func TestBlockAndReport(t *testing.T) {
 	if hasCard(e.feed(viewer), fred.ID) {
 		t.Fatal("a profile reported by 3 members must be hidden pending review")
 	}
+
+	// The reported user cannot lift the hold with their own visibility switch.
+	settings := e.do("PUT", "/me/settings", fred.Access, map[string]bool{"isVisible": true, "showDistance": true})
+	e.expect(settings, 200, "toggle visibility while held")
+	if !strings.Contains(string(settings.Body), `"underReview":true`) {
+		t.Fatalf("owner should be told about the review: %s", settings.Body)
+	}
+	if hasCard(e.feed(viewer), fred.ID) {
+		t.Fatal("a held profile must not reappear when its owner toggles visibility")
+	}
+	e.expect(e.do("GET", "/profiles/"+fred.ID, viewer.Access, nil), 404, "held profile by id")
+	e.expect(e.do("POST", "/swipes", viewer.Access, map[string]string{"targetUserId": fred.ID, "action": "like"}), 404, "like held profile")
+}
+
+func TestReportEndsMatchInRealtime(t *testing.T) {
+	e := setup(t)
+	gina := e.register("gina")
+	hugo := e.register("hugo")
+	e.onboard(gina, "Gina", "woman", []string{"man"}, nil)
+	e.onboard(hugo, "Hugo", "man", []string{"woman"}, nil)
+	e.swipe(gina, hugo.ID, "like")
+	if !e.swipe(hugo, gina.ID, "like").Matched {
+		t.Fatal("expected match")
+	}
+	stream := e.listen(hugo)
+	e.expect(e.do("POST", "/reports", gina.Access, map[string]string{"userId": hugo.ID, "reason": "harassment"}), 201, "report")
+	stream.waitFor(t, "match.removed")
+}
+
+func TestPasswordResetAttemptsAreCapped(t *testing.T) {
+	e := setup(t)
+	u := e.register("brute")
+	ctx := context.Background()
+	repo := auth.NewPGRepository(e.pool)
+	if ok, err := repo.CreateResetCode(ctx, u.ID, "hash", time.Now().Add(time.Minute), 0); err != nil || !ok {
+		t.Fatalf("create code: %v %v", ok, err)
+	}
+	code, err := repo.ActiveResetCode(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var claimed atomic.Int32
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, err := repo.ClaimResetAttempt(ctx, code.ID, 5); err == nil && ok {
+				claimed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if claimed.Load() != 5 {
+		t.Fatalf("expected exactly 5 attempts, got %d", claimed.Load())
+	}
+}
+
+func TestPurgeExpiredKeepsActiveSessions(t *testing.T) {
+	e := setup(t)
+	stale := e.register("stale")
+	live := e.register("live")
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `UPDATE sessions SET expires_at = NOW() - INTERVAL '1 minute' WHERE user_id = $1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.NewPGRepository(e.pool).PurgeExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE user_id = $1`, stale.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("expired session should be purged: %d %v", left, err)
+	}
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": live.Refresh}), 200, "active session survives")
 }
 
 func TestDeleteAccountRemovesData(t *testing.T) {

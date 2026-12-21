@@ -61,6 +61,7 @@ func (s *Service) GetOwn(ctx context.Context, userID string) (OwnProfile, error)
 		City:             p.City,
 		HasLocation:      p.HasLocation,
 		IsVisible:        p.IsVisible,
+		UnderReview:      p.UnderReview,
 		ShowDistance:     p.ShowDistance,
 		Interests:        nonNil(interests[userID]),
 		Photos:           signed,
@@ -151,7 +152,7 @@ func (s *Service) GetPublic(ctx context.Context, viewerID, targetID string) (Pub
 		return PublicProfile{}, err
 	}
 	isSelf := viewerID == targetID
-	if !isSelf && !stored.IsVisible && stored.MatchID == nil {
+	if !isSelf && (!stored.IsVisible || stored.UnderReview) && stored.MatchID == nil {
 		return PublicProfile{}, ErrProfileNotFound
 	}
 

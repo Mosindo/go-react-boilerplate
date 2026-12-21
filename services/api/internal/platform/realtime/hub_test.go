@@ -75,3 +75,25 @@ func TestHubRejectsBadToken(t *testing.T) {
 		t.Fatalf("expected close 4001, got %v", err)
 	}
 }
+
+func TestHubDropsOldestConnectionBeyondLimit(t *testing.T) {
+	hub := NewHub(nil, nil)
+	clients := make([]*client, maxConnectionsPerUser+1)
+	for i := range clients {
+		clients[i] = &client{userID: "u", send: make(chan []byte, 1), done: make(chan struct{})}
+		hub.register(clients[i])
+	}
+	if n := hub.ConnectionCount("u"); n != maxConnectionsPerUser {
+		t.Fatalf("expected %d connections, got %d", maxConnectionsPerUser, n)
+	}
+	select {
+	case <-clients[0].done:
+	default:
+		t.Fatal("the oldest connection should be closed")
+	}
+	select {
+	case <-clients[1].done:
+		t.Fatal("other connections must stay open")
+	default:
+	}
+}

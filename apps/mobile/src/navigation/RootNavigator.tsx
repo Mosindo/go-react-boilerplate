@@ -58,7 +58,7 @@ function MainTabs() {
         tabBarInactiveTintColor: colors.textSubtle,
         tabBarStyle: [
           { backgroundColor: colors.surface, borderTopColor: colors.border },
-          Platform.OS === "web" ? { height: 62, paddingTop: 6, paddingBottom: 8 } : null
+          Platform.OS === "web" ? { height: 70, paddingTop: 6, paddingBottom: 8 } : null
         ],
         tabBarLabelStyle: { fontWeight: "600", fontSize: 11 },
         tabBarBadgeStyle: { backgroundColor: colors.primary, color: colors.onPrimary, fontSize: 11 },

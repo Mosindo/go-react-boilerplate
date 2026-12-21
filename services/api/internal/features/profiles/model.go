@@ -51,6 +51,7 @@ type OwnProfile struct {
 	City             string      `json:"city"`
 	HasLocation      bool        `json:"hasLocation"`
 	IsVisible        bool        `json:"isVisible"`
+	UnderReview      bool        `json:"underReview"`
 	ShowDistance     bool        `json:"showDistance"`
 	Interests        []Interest  `json:"interests"`
 	Photos           []Photo     `json:"photos"`

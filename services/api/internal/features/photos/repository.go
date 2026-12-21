@@ -82,6 +82,9 @@ func (r *PGRepository) Insert(ctx context.Context, userID string, p newPhoto, ma
 	return tx.Commit(ctx)
 }
 
+// Replace swaps the file of a photo in place. The photo gets a new id, hence
+// a new URL: served images are cached as immutable, so reusing the old URL
+// would keep showing the previous picture.
 func (r *PGRepository) Replace(ctx context.Context, userID, photoID string, p newPhoto) (string, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -97,7 +100,7 @@ func (r *PGRepository) Replace(ctx context.Context, userID, photoID string, p ne
 		return "", err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE photos SET storage_key = $3, size_bytes = $4, width = $5, height = $6, created_at = NOW()
+		UPDATE photos SET id = gen_random_uuid(), storage_key = $3, size_bytes = $4, width = $5, height = $6, created_at = NOW()
 		WHERE id = $1 AND user_id = $2
 	`, photoID, userID, p.StorageKey, p.SizeBytes, p.Width, p.Height); err != nil {
 		return "", err

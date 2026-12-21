@@ -37,6 +37,8 @@ func main() {
 		log.Fatal(err)
 	}
 
+	go application.auth.RunMaintenance(ctx, time.Hour)
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           application.router,

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"example.com/api/internal/features/profiles"
+	"example.com/api/internal/platform/db"
 	"example.com/api/internal/platform/geo"
 	"example.com/api/internal/platform/httpx"
 	"github.com/jackc/pgx/v5"
@@ -38,6 +39,9 @@ const notBlockedSQL = `
 	)`
 
 var distanceSQL = geo.HaversineSQL("me.latitude", "me.longitude", "c.latitude", "c.longitude")
+
+// listedSQL: the candidate neither paused their profile nor is held by moderation.
+const listedSQL = `c.is_visible AND c.moderation_hidden_at IS NULL`
 
 const candidateColumns = `c.user_id, c.first_name, c.birthdate, c.gender, c.bio, c.job_title, c.relationship_goal,
 	c.city, c.is_demo, c.show_distance, c.last_active_at`
@@ -99,7 +103,7 @@ func (r *PGRepository) Candidates(ctx context.Context, userID string, exclude []
 		       LEAST(mp.max_distance_km, cp.max_distance_km)
 		FROM profiles me
 		JOIN preferences mp ON mp.user_id = me.user_id
-		JOIN profiles c ON c.user_id <> me.user_id AND c.is_visible
+		JOIN profiles c ON c.user_id <> me.user_id AND `+listedSQL+`
 		JOIN preferences cp ON cp.user_id = c.user_id
 		WHERE me.user_id = $1
 		  AND `+compatibilitySQL+`
@@ -139,10 +143,10 @@ func (r *PGRepository) Swipe(ctx context.Context, userID, targetID, action strin
 	}
 	defer tx.Rollback(ctx)
 
-	a, b := orderedPair(userID, targetID)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, a+":"+b); err != nil {
+	if err := db.LockUserPair(ctx, tx, userID, targetID); err != nil {
 		return swipeResult{}, err
 	}
+	a, b := orderedPair(userID, targetID)
 
 	// The target must be a live, complete profile that is not blocked. A like
 	// additionally requires visibility and mutual compatibility.
@@ -157,7 +161,7 @@ func (r *PGRepository) Swipe(ctx context.Context, userID, targetID, action strin
 			WHERE me.user_id = $1
 			  AND EXISTS (SELECT 1 FROM photos ph WHERE ph.user_id = c.user_id)
 			  AND `+notBlockedSQL+`
-			  AND ($3 = 'pass' OR (c.is_visible AND `+compatibilitySQL+`))
+			  AND ($3 = 'pass' OR (`+listedSQL+` AND `+compatibilitySQL+`))
 		)
 	`, userID, targetID, action).Scan(&available)
 	if err != nil {
@@ -230,7 +234,7 @@ func (r *PGRepository) ReceivedLikes(ctx context.Context, userID string, cursor 
 		FROM swipes s
 		JOIN profiles me ON me.user_id = s.target_id
 		JOIN preferences mp ON mp.user_id = me.user_id
-		JOIN profiles c ON c.user_id = s.swiper_id AND c.is_visible
+		JOIN profiles c ON c.user_id = s.swiper_id AND `+listedSQL+`
 		JOIN preferences cp ON cp.user_id = c.user_id
 		WHERE s.target_id = $1
 		  AND s.action = 'like'

@@ -224,14 +224,15 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		}
 		return err
 	}
-	if active.Attempts >= resetCodeMaxAttempts {
+	claimed, err := s.repo.ClaimResetAttempt(ctx, active.ID, resetCodeMaxAttempts)
+	if err != nil {
+		return err
+	}
+	if !claimed {
 		return ErrInvalidResetCode
 	}
 	candidate := hashResetCode(stored.User.ID, strings.TrimSpace(code))
 	if subtle.ConstantTimeCompare([]byte(candidate), []byte(active.CodeHash)) != 1 {
-		if err := s.repo.IncrementResetAttempts(ctx, active.ID); err != nil {
-			return err
-		}
 		return ErrInvalidResetCode
 	}
 
@@ -245,7 +246,25 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		}
 		return err
 	}
+	s.realtime.Disconnect(stored.User.ID)
 	return nil
+}
+
+// RunMaintenance purges expired sessions and recovery codes now and then
+// every interval, until ctx is done.
+func (s *Service) RunMaintenance(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if err := s.repo.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
+			log.Printf(`{"event":"auth_purge_failed","error":%q}`, err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // DeleteAccount permanently deletes the account and all associated data

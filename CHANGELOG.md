@@ -7,7 +7,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Security
+- Profiles hidden after 3 reports are now under a separate moderation hold: their owner can no longer undo it with the
+  "appear in discovery" switch. The owner sees that a review is in progress; `moderate restore` lifts the hold.
+- Recovery-code attempts are consumed atomically, so parallel guesses cannot exceed the limit of 5. A password reset
+  also closes open realtime connections.
+- Blocks, reports and swipes between two people are serialized: a match can no longer appear just after a block.
+- At most 10 realtime connections per account; request metrics no longer grow with unknown URLs.
+- Expired sessions and recovery codes are purged hourly.
+- Updated `golang-jwt`, `x/crypto` and `x/net`.
+
+### Removed
+- Codex MCP configuration for Stripe (the app has no payments).
+
 ### Fixed
+- Replacing a photo shows the new picture immediately (it kept its cached URL for up to an hour).
+- Reporting a match closes the conversation in realtime for both people.
+- Bottom tab labels were cut off on web.
 - Deleting a conversation locally now also erases its history for that user: if the peer writes again, only the
   new messages are shown (the peer keeps the full history).
 

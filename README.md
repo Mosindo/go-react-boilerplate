@@ -246,7 +246,8 @@ La CI GitHub Actions (`.github/workflows/ci.yml`) exécute tout cela : backend, 
 
 Les signalements sont stockés (`reports`) et bloquent immédiatement la personne signalée pour l'auteur du
 signalement. Un profil signalé par **3 membres distincts** est retiré automatiquement de la découverte en attendant
-une revue. Outil d'exploitation :
+une revue. Cette mise en attente est indépendante du bouton « Apparaître dans la découverte » : seul un modérateur peut la
+lever (`restore`), et la personne concernée est informée dans l'app. Outil d'exploitation :
 
 ```bash
 docker compose exec api ./moderate reports                 # signalements ouverts

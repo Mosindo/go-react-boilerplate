@@ -25,6 +25,8 @@ type storedProfile struct {
 	IsVisible        bool
 	ShowDistance     bool
 	IsDemo           bool
+	// UnderReview is set when moderation removed the profile from discovery.
+	UnderReview bool
 }
 
 type storedPublic struct {
@@ -77,12 +79,13 @@ func (r *PGRepository) ListInterests(ctx context.Context) ([]Interest, error) {
 }
 
 const profileColumns = `p.user_id, p.first_name, p.birthdate, p.gender, p.bio, p.job_title, p.relationship_goal,
-	p.city, p.latitude IS NOT NULL, p.is_visible, p.show_distance, p.is_demo`
+	p.city, p.latitude IS NOT NULL, p.is_visible, p.show_distance, p.is_demo,
+	p.moderation_hidden_at IS NOT NULL`
 
 func scanProfile(row pgx.Row, extra ...any) (storedProfile, error) {
 	var p storedProfile
 	dest := []any{&p.UserID, &p.FirstName, &p.Birthdate, &p.Gender, &p.Bio, &p.JobTitle, &p.RelationshipGoal,
-		&p.City, &p.HasLocation, &p.IsVisible, &p.ShowDistance, &p.IsDemo}
+		&p.City, &p.HasLocation, &p.IsVisible, &p.ShowDistance, &p.IsDemo, &p.UnderReview}
 	err := row.Scan(append(dest, extra...)...)
 	return p, err
 }

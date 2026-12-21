@@ -92,9 +92,11 @@ func (s *Service) Report(ctx context.Context, userID, targetID, reason, details 
 	if utf8.RuneCountInString(details) > 1000 {
 		return ErrDetailsTooLong
 	}
-	if err := s.repo.Report(ctx, userID, targetID, reason, details); err != nil {
+	matchID, err := s.repo.Report(ctx, userID, targetID, reason, details)
+	if err != nil {
 		return mapErr(err)
 	}
+	s.publishEnded(userID, targetID, matchID)
 	return nil
 }
 

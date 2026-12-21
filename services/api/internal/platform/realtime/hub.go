@@ -24,6 +24,9 @@ const (
 	pingInterval    = 25 * time.Second
 	maxMessageBytes = 4096
 	sendBufferSize  = 64
+	// maxConnectionsPerUser bounds the devices/tabs of one account. Beyond
+	// it, the oldest connection is dropped.
+	maxConnectionsPerUser = 10
 )
 
 // Event is the JSON envelope sent to clients.
@@ -43,6 +46,7 @@ type Authenticator func(token string) (userID string, expiresAt time.Time, err e
 
 type client struct {
 	userID string
+	seq    uint64
 	send   chan []byte
 	once   sync.Once
 	done   chan struct{}
@@ -55,6 +59,7 @@ func (c *client) close() {
 type Hub struct {
 	mu           sync.RWMutex
 	clients      map[string]map[*client]struct{}
+	nextSeq      uint64
 	authenticate Authenticator
 	onConnect    func(userID string)
 	upgrader     websocket.Upgrader
@@ -119,6 +124,18 @@ func (h *Hub) register(c *client) {
 		set = make(map[*client]struct{})
 		h.clients[c.userID] = set
 	}
+	if len(set) >= maxConnectionsPerUser {
+		var oldest *client
+		for other := range set {
+			if oldest == nil || other.seq < oldest.seq {
+				oldest = other
+			}
+		}
+		delete(set, oldest)
+		oldest.close()
+	}
+	h.nextSeq++
+	c.seq = h.nextSeq
 	set[c] = struct{}{}
 }
 
