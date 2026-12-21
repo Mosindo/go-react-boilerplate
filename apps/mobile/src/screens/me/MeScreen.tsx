@@ -81,7 +81,7 @@ export default function MeScreen() {
         />
         <ListRow
           icon="options-outline"
-          label="Préférences de rencontre"
+          label="Préférences"
           value={`${p.preferences.ageMin}-${p.preferences.ageMax} ans · ${p.preferences.maxDistanceKm} km`}
           onPress={() => navigation.navigate("Preferences")}
           testID="me-preferences"
