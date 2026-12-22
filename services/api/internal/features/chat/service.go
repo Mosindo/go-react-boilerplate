@@ -91,6 +91,9 @@ func (s *Service) Send(ctx context.Context, userID, conversationID, body string)
 		return Message{}, err
 	}
 	msg, err := s.repo.CreateMessage(ctx, conversationID, userID, cleaned)
+	if errors.Is(err, errRepoNotFound) {
+		return Message{}, ErrConversationNotFound
+	}
 	if err != nil {
 		return Message{}, err
 	}

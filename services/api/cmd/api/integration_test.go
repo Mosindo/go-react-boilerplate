@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"example.com/api/internal/features/auth"
+	"example.com/api/internal/features/safety"
 	"example.com/api/internal/platform/config"
 	"example.com/api/internal/platform/db"
 	"github.com/gorilla/websocket"
@@ -997,5 +998,130 @@ func TestLikeNotificationsAreCollapsed(t *testing.T) {
 	likes.json(t, &body)
 	if len(body.Profiles) != 3 {
 		t.Fatalf("all 3 likes must still be listed, got %d", len(body.Profiles))
+	}
+}
+
+// matchPair onboards two compatible people and matches them.
+func (e *env) matchPair() (user, user, string) {
+	e.t.Helper()
+	a, b := e.register("paira"), e.register("pairb")
+	e.onboard(a, "Ada", "woman", []string{"man"}, nil)
+	e.onboard(b, "Ben", "man", []string{"woman"}, nil)
+	e.swipe(a, b.ID, "like")
+	res := e.swipe(b, a.ID, "like")
+	if !res.Matched {
+		e.t.Fatal("expected match")
+	}
+	return a, b, res.Match.ConversationID
+}
+
+func TestMessageIsRefusedWhenMatchEndsMeanwhile(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a, _, convID := e.matchPair()
+
+	// End the match in a transaction that commits after the message request
+	// has passed its first access check.
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		UPDATE matches SET unmatched_at = NOW() WHERE id = (SELECT match_id FROM conversations WHERE id = $1)
+	`, convID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan resp, 1)
+	go func() {
+		done <- e.do("POST", "/conversations/"+convID+"/messages", a.Access, map[string]string{"body": "too late"})
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("message must wait for the match update, got %d %s", r.Status, r.Body)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(<-done, 404, "message after unmatch")
+	var count int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE conversation_id = $1`, convID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("no message must be stored, got %d (%v)", count, err)
+	}
+}
+
+func TestDeleteAccountRemovesPhotoUploadedMeanwhile(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	u := e.register("racer")
+	e.onboard(u, "Rae", "woman", []string{"man"}, nil)
+
+	// Same steps as an upload in flight: file written, row not committed yet.
+	key := "photos/" + u.ID + "/inflight.jpg"
+	file := e.uploadDir + "/" + key
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM profiles WHERE user_id = $1 FOR UPDATE`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO photos (user_id, storage_key, mime_type, size_bytes, width, height, position)
+		VALUES ($1, $2, 'image/jpeg', 1, 1, 1, 5)
+	`, u.ID, key); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan resp, 1)
+	go func() { done <- e.do("DELETE", "/me", u.Access, map[string]string{"password": "Password123"}) }()
+	time.Sleep(500 * time.Millisecond)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(<-done, 204, "delete account")
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("the photo uploaded meanwhile must be deleted, stat err=%v", err)
+	}
+}
+
+func TestRestoreDismissesOpenReports(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	target := e.register("cleared")
+	e.onboard(target, "Cleo", "woman", []string{"man"}, nil)
+	report := func(n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			r := e.register("reporter")
+			e.expect(e.do("POST", "/reports", r.Access, map[string]string{"userId": target.ID, "reason": "other"}), 201, "report")
+		}
+	}
+	held := func() bool {
+		t.Helper()
+		var h bool
+		if err := e.pool.QueryRow(ctx, `SELECT moderation_hidden_at IS NOT NULL FROM profiles WHERE user_id = $1`, target.ID).Scan(&h); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	report(3)
+	if !held() {
+		t.Fatal("three reports must hold the profile")
+	}
+	if err := safety.NewPGRepository(e.pool).Restore(ctx, target.ID); err != nil {
+		t.Fatal(err)
+	}
+	report(1)
+	if held() {
+		t.Fatal("one new report must not hide a cleared profile again")
+	}
+	report(2)
+	if !held() {
+		t.Fatal("three new reports must hold the profile again")
 	}
 }

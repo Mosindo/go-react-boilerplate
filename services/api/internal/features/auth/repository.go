@@ -281,6 +281,12 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) (DeletedAc
 	}
 	defer tx.Rollback(ctx)
 
+	// Photo uploads hold this lock too: without it, a photo inserted while the
+	// account is being deleted would leave its file behind.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM profiles WHERE user_id = $1 FOR UPDATE`, userID); err != nil {
+		return DeletedAccount{}, err
+	}
+
 	var result DeletedAccount
 	rows, err := tx.Query(ctx, `SELECT storage_key FROM photos WHERE user_id = $1`, userID)
 	if err != nil {

@@ -37,7 +37,7 @@ toutes ses données.
 | Couche | Choix |
 | --- | --- |
 | Mobile + web | React Native 0.81 / Expo SDK 54, TypeScript strict, React Navigation 7, TanStack Query 5, expo-image, expo-image-picker/manipulator, expo-location, expo-secure-store |
-| API | Go 1.24, Gin, pgx/pgxpool (SQL explicite, pas d'ORM), JWT HS256, bcrypt, gorilla/websocket, golang.org/x/image |
+| API | Go 1.27, Gin, pgx/pgxpool (SQL explicite, pas d'ORM), JWT HS256, bcrypt, gorilla/websocket, golang.org/x/image |
 | Base de données | PostgreSQL 16 |
 | Stockage des photos | Disque local derrière une interface `storage.Storage` (remplaçable par S3) |
 | Infra | Docker, Docker Compose, GitHub Actions |
@@ -252,7 +252,7 @@ lever (`restore`), et la personne concernée est informée dans l'app. Outil d'e
 ```bash
 docker compose exec api ./moderate reports                 # signalements ouverts
 docker compose exec api ./moderate resolve <reportId> dismissed   # ou reviewed / actioned
-docker compose exec api ./moderate restore <userId>        # rendre un profil visible après revue
+docker compose exec api ./moderate restore <userId>        # rendre un profil visible après revue (classe ses signalements ouverts)
 docker compose exec api ./moderate delete-user <userId>    # bannir : supprime le compte et ses photos
 # Sans Docker : cd services/api && go run ./cmd/moderate reports
 ```

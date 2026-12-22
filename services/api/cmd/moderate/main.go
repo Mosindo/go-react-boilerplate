@@ -2,7 +2,7 @@
 //
 //	go run ./cmd/moderate reports [-status open] [-limit 50]
 //	go run ./cmd/moderate resolve <reportId> <reviewed|actioned|dismissed>
-//	go run ./cmd/moderate restore <userId>      # make a hidden profile visible again
+//	go run ./cmd/moderate restore <userId>      # make a hidden profile visible again, dismiss its open reports
 //	go run ./cmd/moderate delete-user <userId>  # delete an account and its photos
 //
 // Profiles reported by 3 distinct members are hidden automatically; use
@@ -19,6 +19,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"example.com/api/internal/features/auth"
+	"example.com/api/internal/features/safety"
 	"example.com/api/internal/platform/config"
 	"example.com/api/internal/platform/db"
 	"example.com/api/internal/platform/httpx"
@@ -55,7 +57,7 @@ func main() {
 		err = resolve(ctx, pool, args[0], args[1])
 	case "restore":
 		requireArgs(args, 1)
-		err = exec(ctx, pool, `UPDATE profiles SET moderation_hidden_at = NULL, updated_at = NOW() WHERE user_id = $1`, id(args[0]))
+		err = safety.NewPGRepository(pool).Restore(ctx, id(args[0]))
 	case "delete-user":
 		requireArgs(args, 1)
 		store, serr := storage.NewLocal(cfg.UploadDir)
@@ -150,24 +152,12 @@ func exec(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) erro
 }
 
 func deleteUser(ctx context.Context, pool *pgxpool.Pool, store storage.Storage, userID string) error {
-	rows, err := pool.Query(ctx, `SELECT storage_key FROM photos WHERE user_id = $1`, userID)
+	deleted, err := auth.NewPGRepository(pool).DeleteUser(ctx, userID)
 	if err != nil {
 		return err
 	}
-	var keys []string
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			rows.Close()
-			return err
-		}
-		keys = append(keys, k)
-	}
-	rows.Close()
-	if err := exec(ctx, pool, `DELETE FROM users WHERE id = $1`, userID); err != nil {
-		return err
-	}
-	for _, k := range keys {
+	log.Print("ok (account deleted)")
+	for _, k := range deleted.StorageKeys {
 		if err := store.Delete(ctx, k); err != nil {
 			log.Printf("could not delete file %s: %v", k, err)
 		}

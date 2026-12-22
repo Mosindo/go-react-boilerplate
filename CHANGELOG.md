@@ -15,12 +15,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Blocks, reports and swipes between two people are serialized: a match can no longer appear just after a block.
 - At most 10 realtime connections per account; request metrics no longer grow with unknown URLs.
 - Expired sessions and recovery codes are purged hourly.
-- Updated `golang-jwt`, `x/crypto` and `x/net`.
+- Updated the Go toolchain (1.27), `gin`, `golang-jwt`, `pgx`, `x/crypto`, `x/image` and `x/net`.
+- A message sent at the very moment of an unmatch, block or report is refused instead of being delivered.
+- A photo being uploaded while the account is deleted no longer leaves its file on disk.
 
 ### Removed
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- `moderate restore` also dismisses the open reports; a single new report used to hide the cleared profile again.
+- `npm run typecheck` no longer reads the generated `dist` folder.
+- Pinned `expo-font` to the Expo SDK 54 version: npm resolved an SDK 58 native module, which native builds would link.
 - Replacing a photo shows the new picture immediately (it kept its cached URL for up to an hour).
 - Reporting a match closes the conversation in realtime for both people.
 - Bottom tab labels were cut off on web.

@@ -168,6 +168,23 @@ func (r *PGRepository) CreateMessage(ctx context.Context, conversationID, sender
 	}
 	defer tx.Rollback(ctx)
 
+	// Re-check the match inside the transaction: unmatch, block and report all
+	// end it by updating this row, so the shared lock guarantees that nothing
+	// is delivered once one of them has committed.
+	var matchID string
+	err = tx.QueryRow(ctx, `
+		SELECT m.id FROM matches m
+		JOIN conversations c ON c.match_id = m.id
+		WHERE c.id = $1 AND m.unmatched_at IS NULL
+		FOR SHARE OF m
+	`, conversationID).Scan(&matchID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Message{}, errRepoNotFound
+	}
+	if err != nil {
+		return Message{}, err
+	}
+
 	var m Message
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO messages (conversation_id, sender_id, body) VALUES ($1, $2, $3)
@@ -176,7 +193,7 @@ func (r *PGRepository) CreateMessage(ctx context.Context, conversationID, sender
 		return Message{}, err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE conversations SET last_message_at = $2 WHERE id = $1
+		UPDATE conversations SET last_message_at = GREATEST(last_message_at, $2) WHERE id = $1
 	`, conversationID, m.CreatedAt); err != nil {
 		return Message{}, err
 	}

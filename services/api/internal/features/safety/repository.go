@@ -142,3 +142,29 @@ func (r *PGRepository) Report(ctx context.Context, reporterID, reportedID, reaso
 	}
 	return matchID, tx.Commit(ctx)
 }
+
+// Restore lifts the moderation hold after a review and dismisses the reports
+// that caused it; left open, they would hide the profile again at the very
+// next report. Used by cmd/moderate.
+func (r *PGRepository) Restore(ctx context.Context, userID string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE profiles SET moderation_hidden_at = NULL, updated_at = NOW() WHERE user_id = $1
+	`, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errRepoUserNotFound
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE reports SET status = 'dismissed', reviewed_at = NOW() WHERE reported_id = $1 AND status = 'open'
+	`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
