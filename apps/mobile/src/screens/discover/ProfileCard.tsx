@@ -12,6 +12,11 @@ type Props = {
   interactive?: boolean;
 };
 
+// Gradient made of thin strips: no native gradient dependency needed.
+const FADE_MAX = 0.55;
+const FADE_STEPS = 24;
+const FADE_ALPHAS = Array.from({ length: FADE_STEPS }, (_, i) => Number((FADE_MAX * ((i + 1) / (FADE_STEPS + 1)) ** 1.5).toFixed(4)));
+
 /** Discovery card: photos with the essentials overlaid at the bottom. */
 export function ProfileCard({ profile, interactive = true }: Props) {
   const { radii, colors } = useTheme();
@@ -26,7 +31,9 @@ export function ProfileCard({ profile, interactive = true }: Props) {
       style={[styles.card, { borderRadius: radii.xl, backgroundColor: colors.surfaceAlt }]}
     >
       <View style={styles.info} pointerEvents="none">
-        <View style={styles.fadeTop} />
+        {FADE_ALPHAS.map((alpha) => (
+          <View key={alpha} style={[styles.fadeStep, { backgroundColor: `rgba(15,10,12,${alpha})` }]} />
+        ))}
         <View style={styles.fadeBottom}>
           <View style={styles.nameRow}>
             <Text variant="title" tone="onPhoto" numberOfLines={1} style={styles.name}>
@@ -73,8 +80,8 @@ export function ProfileCard({ profile, interactive = true }: Props) {
 const styles = StyleSheet.create({
   card: { flex: 1 },
   info: { position: "absolute", left: 0, right: 0, bottom: 0 },
-  fadeTop: { height: 40, backgroundColor: "rgba(0,0,0,0.12)" },
-  fadeBottom: { backgroundColor: "rgba(15,10,12,0.55)", paddingHorizontal: 18, paddingTop: 12, paddingBottom: 18, gap: 8 },
+  fadeStep: { height: 4 },
+  fadeBottom: { backgroundColor: `rgba(15,10,12,${FADE_MAX})`, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 18, gap: 8 },
   nameRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   name: { flexShrink: 1 },
   demo: { borderWidth: 1, borderColor: "rgba(255,255,255,0.7)", borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 },

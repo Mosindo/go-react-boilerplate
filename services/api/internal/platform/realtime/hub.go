@@ -8,6 +8,7 @@ package realtime
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -39,6 +40,10 @@ type Event struct {
 type Publisher interface {
 	Publish(userID string, evt Event)
 }
+
+// ErrUnavailable is returned by an Authenticator that could not check the
+// token. The client then retries with a backoff instead of refreshing it.
+var ErrUnavailable = errors.New("realtime: authentication unavailable")
 
 // Authenticator validates an access token and returns the user id and the
 // moment the token expires.
@@ -175,6 +180,10 @@ func (h *Hub) Handler() gin.HandlerFunc {
 			return
 		}
 		userID, expiresAt, err := h.authenticate(frame.Token)
+		if errors.Is(err, ErrUnavailable) {
+			closeWith(conn, websocket.CloseInternalServerErr, "unavailable")
+			return
+		}
 		if err != nil {
 			closeWith(conn, 4001, "invalid token")
 			return

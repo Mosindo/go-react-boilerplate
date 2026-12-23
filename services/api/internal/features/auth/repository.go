@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,6 +53,7 @@ type Repository interface {
 	CreateSession(ctx context.Context, userID, tokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
 	RotateSession(ctx context.Context, currentHash, nextHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
 	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error
+	SessionActive(ctx context.Context, userID, sessionID string) (bool, error)
 	CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time, minInterval time.Duration) (bool, error)
 	ActiveResetCode(ctx context.Context, userID string) (ResetCode, error)
 	ClaimResetAttempt(ctx context.Context, codeID string, maxAttempts int) (bool, error)
@@ -166,6 +168,19 @@ func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash s
 		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL
 	`, tokenHash)
 	return err
+}
+
+// SessionActive reports whether the session exists, belongs to the user and
+// is neither revoked nor expired.
+func (r *PGRepository) SessionActive(ctx context.Context, userID, sessionID string) (bool, error) {
+	var active bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM sessions
+			WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > NOW()
+		)
+	`, sessionID, userID).Scan(&active)
+	return active, err
 }
 
 // CreateResetCode stores a new code unless one was issued less than
@@ -342,11 +357,14 @@ func isUniqueViolation(err error) bool {
 }
 
 func nullableString(value string) any {
+	if len(value) > 512 {
+		value = value[:512]
+	}
+	// Header values are arbitrary bytes and the cut above may split a rune;
+	// PostgreSQL rejects invalid UTF-8.
+	value = strings.ToValidUTF8(value, "")
 	if value == "" {
 		return nil
-	}
-	if len(value) > 512 {
-		return value[:512]
 	}
 	return value
 }

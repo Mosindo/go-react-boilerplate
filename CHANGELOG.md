@@ -17,12 +17,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Expired sessions and recovery codes are purged hourly.
 - Updated the Go toolchain (1.27), `gin`, `golang-jwt`, `pgx`, `x/crypto`, `x/image` and `x/net`.
 - A message sent at the very moment of an unmatch, block or report is refused instead of being delivered.
+- Access tokens stop working as soon as their session ends (sign-out, password reset, account deletion); they used to
+  stay valid for up to 15 minutes.
 - A photo being uploaded while the account is deleted no longer leaves its file on disk.
 
 ### Removed
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- Signing in no longer fails with a server error when the client sends a malformed `User-Agent`.
+- Discovery cards fade smoothly into the text area instead of showing hard bands.
 - `moderate restore` also dismisses the open reports; a single new report used to hide the cleared profile again.
 - `npm run typecheck` no longer reads the generated `dist` folder.
 - Pinned `expo-font` to the Expo SDK 54 version: npm resolved an SDK 58 native module, which native builds would link.

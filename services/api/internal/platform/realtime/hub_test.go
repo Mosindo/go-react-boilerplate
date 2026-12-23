@@ -18,6 +18,9 @@ func newTestServer(t *testing.T) (*Hub, string) {
 		if token == "good" {
 			return "user-1", time.Now().Add(time.Minute), nil
 		}
+		if token == "unchecked" {
+			return "", time.Time{}, ErrUnavailable
+		}
 		return "", time.Time{}, errors.New("bad token")
 	}, nil)
 	r := gin.New()
@@ -60,19 +63,24 @@ func TestHubAuthAndPublish(t *testing.T) {
 	}
 }
 
-func TestHubRejectsBadToken(t *testing.T) {
-	_, url := newTestServer(t)
-	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer conn.Close()
-	_ = conn.WriteJSON(map[string]string{"type": "auth", "token": "nope"})
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, err = conn.ReadMessage()
-	var closeErr *websocket.CloseError
-	if !errors.As(err, &closeErr) || closeErr.Code != 4001 {
-		t.Fatalf("expected close 4001, got %v", err)
+func TestHubRejectsAuth(t *testing.T) {
+	for token, code := range map[string]int{
+		"nope":      4001,
+		"unchecked": websocket.CloseInternalServerErr,
+	} {
+		_, url := newTestServer(t)
+		conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		_ = conn.WriteJSON(map[string]string{"type": "auth", "token": token})
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, err = conn.ReadMessage()
+		conn.Close()
+		var closeErr *websocket.CloseError
+		if !errors.As(err, &closeErr) || closeErr.Code != code {
+			t.Fatalf("%s: expected close %d, got %v", token, code, err)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -59,8 +60,16 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	profilesRepo := profiles.NewPGRepository(pool)
 	profilesService := profiles.NewService(profilesRepo, signer)
 
+	authRepo := auth.NewPGRepository(pool)
+
 	hub := realtime.NewHub(func(token string) (string, time.Time, error) {
-		claims, err := middleware.ParseAccessToken(jwtSecret, token)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		claims, err := middleware.Authenticate(ctx, jwtSecret, authRepo.SessionActive, token)
+		if err != nil && !errors.Is(err, middleware.ErrInvalidToken) {
+			log.Printf(`{"event":"realtime_auth_failed","error":%q}`, err.Error())
+			return "", time.Time{}, realtime.ErrUnavailable
+		}
 		return claims.UserID, claims.ExpiresAt, err
 	}, func(userID string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -68,7 +77,7 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 		_ = profilesService.TouchActive(ctx, userID)
 	})
 
-	authService := auth.NewService(auth.NewPGRepository(pool), jwtSecret, mail, store, hub)
+	authService := auth.NewService(authRepo, jwtSecret, mail, store, hub)
 	notificationsService := notifications.NewService(notifications.NewPGRepository(pool), hub)
 	photosService := photos.NewService(photos.NewPGRepository(pool), store, signer)
 	discoveryService := discovery.NewService(discovery.NewPGRepository(pool), profilesService, notificationsService, hub, discovery.DefaultRanker{})
@@ -89,7 +98,7 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	r.Use(middleware.RequestLogger())
 	r.Use(middleware.BodyLimit(1 << 20))
 
-	requireUser := middleware.RequireUser(jwtSecret)
+	requireUser := middleware.RequireUser(jwtSecret, authRepo.SessionActive)
 
 	// Abuse protection. These limits are generous on purpose: Meetsme never
 	// limits likes or messages as a product rule, only to stop bots.

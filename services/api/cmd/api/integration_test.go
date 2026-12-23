@@ -328,6 +328,31 @@ func TestAuthLifecycle(t *testing.T) {
 	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": u.Refresh}), 401, "refresh token reuse")
 	e.expect(e.do("POST", "/auth/logout", "", map[string]string{"refreshToken": tokens.RefreshToken}), 204, "logout")
 	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": tokens.RefreshToken}), 401, "refresh after logout")
+	e.expect(e.do("GET", "/me", tokens.AccessToken, nil), 401, "access token after logout")
+
+	// The other device signed in above is not affected.
+	var other struct {
+		AccessToken string `json:"accessToken"`
+	}
+	login.json(t, &other)
+	e.expect(e.do("GET", "/me", other.AccessToken, nil), 200, "other session after logout")
+}
+
+// A User-Agent is arbitrary bytes: it must never prevent someone from
+// signing in.
+func TestLoginAcceptsAnyUserAgent(t *testing.T) {
+	e := setup(t)
+	u := e.register("agent")
+	for name, agent := range map[string]string{
+		"invalid utf-8":       "x\xff\xfe",
+		"rune cut at the cap": strings.Repeat("a", 511) + "é",
+	} {
+		body, _ := json.Marshal(map[string]string{"email": u.Email, "password": "Password123"})
+		req, _ := http.NewRequest("POST", e.srv.URL+"/auth/login", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", agent)
+		e.expect(e.send(req), 200, name)
+	}
 }
 
 func TestPasswordRecovery(t *testing.T) {
@@ -350,6 +375,7 @@ func TestPasswordRecovery(t *testing.T) {
 	e.expect(e.do("POST", "/auth/password/reset", "", map[string]string{"email": u.Email, "code": code, "password": "OtherPass9"}), 400, "code reuse")
 
 	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": u.Refresh}), 401, "sessions revoked after reset")
+	e.expect(e.do("GET", "/me", u.Access, nil), 401, "access token revoked after reset")
 	e.expect(e.do("POST", "/auth/login", "", map[string]string{"email": u.Email, "password": "Password123"}), 401, "old password")
 	e.expect(e.do("POST", "/auth/login", "", map[string]string{"email": u.Email, "password": "NewPassword9"}), 200, "new password")
 }

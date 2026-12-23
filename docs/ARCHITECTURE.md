@@ -135,7 +135,7 @@ il y a exactement un match et une conversation.
 
 | Sujet | Mesure |
 | --- | --- |
-| Authentification | bcrypt, politique de mot de passe (8–72 octets, lettre + chiffre), comparaison à temps constant pour les emails inconnus, access token HS256 de 15 min avec `exp` obligatoire et `typ=access`, refresh token opaque (256 bits) stocké haché et tourné à chaque usage. |
+| Authentification | bcrypt, politique de mot de passe (8–72 octets, lettre + chiffre), comparaison à temps constant pour les emails inconnus, access token HS256 de 15 min avec `exp` obligatoire et `typ=access`, session vérifiée en base à chaque requête (révocation immédiate), refresh token opaque (256 bits) stocké haché et tourné à chaque usage. |
 | Autorisation | Toutes les règles sont vérifiées côté serveur : propriété des photos/notifications, appartenance aux conversations, blocages, visibilité des profils, majorité, compatibilité des likes. |
 | Validation | Binding strict, normalisation (emails, espaces, caractères de contrôle), longueurs en runes, listes fermées, UUID, pagination bornée. |
 | Abus | Rate limiting par IP (auth, récupération, WebSocket) et par utilisateur (écritures, uploads, swipes, messages), corps JSON ≤ 1 Mo, proxies de confiance explicites. |
@@ -144,8 +144,7 @@ il y a exactement un match et une conversation.
 | Données | Suppression en cascade à la suppression de compte, fichiers effacés, connexions temps réel fermées. |
 | Secrets | Uniquement par variables d'environnement ; `EXPO_PUBLIC_*` est public et ne contient que l'URL de l'API. |
 
-Limites connues (compromis assumés) : un access token reste valide au plus 15 min après une déconnexion ; une URL de
-photo déjà obtenue reste valable jusqu'à son expiration (≤ 2 h) même après un blocage ; le rate limiting est par
+Limites connues (compromis assumés) : une URL de photo déjà obtenue reste valable jusqu'à son expiration (≤ 2 h) même après un blocage ; le rate limiting est par
 instance.
 
 ## 6. Application mobile

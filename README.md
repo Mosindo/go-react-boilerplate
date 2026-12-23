@@ -124,7 +124,7 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Aucu
 - Les migrations SQL sont dans `services/api/internal/platform/db/migrations/` et embarquées dans le binaire.
 - Au démarrage, chaque fichier est appliqué **une seule fois**, dans l'ordre, dans une transaction, et enregistré dans
   `schema_migrations`. Un verrou consultatif PostgreSQL empêche deux instances de migrer en même temps.
-- Pour ajouter une migration : créer `003_xxx.sql` (ne jamais modifier une migration déjà appliquée).
+- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `004_xxx.sql` (ne jamais modifier une migration déjà appliquée).
 - Tables : `users`, `sessions`, `password_reset_codes`, `profiles`, `preferences`, `interests`, `user_interests`,
   `photos`, `swipes` (likes et passes), `matches`, `conversations`, `conversation_participants`, `messages`, `blocks`,
   `reports`, `notifications`. Contraintes, clés étrangères, unicités et index sont détaillés dans
@@ -305,4 +305,5 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 - **Notifications** : in-app + temps réel (match, likes regroupés). Les notifications push natives ne sont pas
   activées (elles nécessitent un compte EAS/FCM/APNs) ; l'architecture `Notifier` permet de les ajouter.
 - **Session** : access token 15 min + refresh token rotatif à usage unique (30 jours), révoqués à la récupération de
-  mot de passe. Un access token reste valide au plus 15 min après déconnexion (compromis classique du JWT stateless).
+  mot de passe. Chaque requête vérifie que la session du jeton est toujours active : déconnexion, récupération et
+  suppression de compte prennent effet immédiatement.
