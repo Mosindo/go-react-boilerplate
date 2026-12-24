@@ -16,6 +16,8 @@ import (
 
 var (
 	ErrProfileIncomplete = apperr.Conflict("profile_incomplete", "complete your profile and add a photo first")
+	ErrProfilePaused     = apperr.Conflict("profile_paused", "your profile is paused, make it visible again to discover people")
+	ErrUnderReview       = apperr.Conflict("profile_under_review", "your profile is being reviewed by moderation")
 	ErrTargetUnavailable = apperr.NotFound("profile_unavailable", "this profile is no longer available")
 	ErrAlreadySwiped     = apperr.Conflict("already_swiped", "you already answered this profile")
 	ErrSelfSwipe         = apperr.Validation("invalid_target", "you cannot swipe yourself")
@@ -164,13 +166,20 @@ func (s *Service) Unmatch(ctx context.Context, userID, matchID string) error {
 	return nil
 }
 
+// requireReady checks that the viewer can be seen by the people they answer.
+// A hidden profile must not like anyone: the other person would be notified
+// of a like that never shows up in their list.
 func (s *Service) requireReady(ctx context.Context, userID string) error {
-	ready, err := s.repo.ViewerReady(ctx, userID)
-	if err != nil {
+	status, err := s.repo.ViewerStatus(ctx, userID)
+	switch {
+	case err != nil:
 		return err
-	}
-	if !ready {
+	case !status.Complete:
 		return ErrProfileIncomplete
+	case status.UnderReview:
+		return ErrUnderReview
+	case status.Paused:
+		return ErrProfilePaused
 	}
 	return nil
 }

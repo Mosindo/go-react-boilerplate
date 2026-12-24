@@ -62,13 +62,20 @@ type candidateRow struct {
 	MaxDistance      int
 }
 
+// viewerStatus tells whether the viewer may browse and answer profiles.
+type viewerStatus struct {
+	Complete    bool // has a profile with at least one photo
+	Paused      bool // hidden by its owner
+	UnderReview bool // held by moderation
+}
+
 type likeRow struct {
 	candidateRow
 	LikedAt time.Time
 }
 
 type Repository interface {
-	ViewerReady(ctx context.Context, userID string) (bool, error)
+	ViewerStatus(ctx context.Context, userID string) (viewerStatus, error)
 	Candidates(ctx context.Context, userID string, exclude []string, limit int) ([]candidateRow, error)
 	Swipe(ctx context.Context, userID, targetID, action string) (swipeResult, error)
 	ReceivedLikes(ctx context.Context, userID string, cursor *httpx.Cursor, limit int) ([]likeRow, error)
@@ -83,14 +90,20 @@ func NewPGRepository(db *pgxpool.Pool) *PGRepository {
 	return &PGRepository{db: db}
 }
 
-// ViewerReady reports whether the user has a profile with at least one photo.
-func (r *PGRepository) ViewerReady(ctx context.Context, userID string) (bool, error) {
-	var ready bool
+// ViewerStatus reports whether the user may take part in discovery. A user
+// without a profile has a zero status.
+func (r *PGRepository) ViewerStatus(ctx context.Context, userID string) (viewerStatus, error) {
+	var s viewerStatus
 	err := r.db.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM profiles WHERE user_id = $1)
-		   AND EXISTS (SELECT 1 FROM photos WHERE user_id = $1)
-	`, userID).Scan(&ready)
-	return ready, err
+		SELECT EXISTS (SELECT 1 FROM photos ph WHERE ph.user_id = p.user_id),
+		       NOT p.is_visible,
+		       p.moderation_hidden_at IS NOT NULL
+		FROM profiles p WHERE p.user_id = $1
+	`, userID).Scan(&s.Complete, &s.Paused, &s.UnderReview)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return viewerStatus{}, nil
+	}
+	return s, err
 }
 
 func (r *PGRepository) Candidates(ctx context.Context, userID string, exclude []string, limit int) ([]candidateRow, error) {

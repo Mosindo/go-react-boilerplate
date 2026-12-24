@@ -7,7 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- "Règles et données" screen (community rules, data practices, safety tips), readable before sign-up and from the
+  profile tab. Sign-up asked to accept rules that were not written anywhere.
+
 ### Security
+- Recovery emails are sent in the background with a 30 s limit: the response time no longer reveals whether an email is
+  registered, and an unresponsive mail server no longer blocks requests.
+- A crash in an image decoder no longer uses up one of the four processing slots for good.
 - Profiles hidden after 3 reports are now under a separate moderation hold: their owner can no longer undo it with the
   "appear in discovery" switch. The owner sees that a review is in progress; `moderate restore` lifts the hold.
 - Recovery-code attempts are consumed atomically, so parallel guesses cannot exceed the limit of 5. A password reset
@@ -25,6 +32,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- Paused or held profiles can no longer like: the other person was notified of a like missing from their list.
+- The discovery deck follows actions made elsewhere: people answered, blocked or matched from their full profile leave
+  it, and changing preferences, position or visibility renews it. A swipe that fails to save puts the card back.
+- Recovery emails accept a sender with a display name and encode the accented subject.
 - Signing in no longer fails with a server error when the client sends a malformed `User-Agent`.
 - Discovery cards fade smoothly into the text area instead of showing hard bands.
 - `moderate restore` also dismisses the open reports; a single new report used to hide the cleared profile again.

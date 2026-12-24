@@ -36,7 +36,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
 | `storage` | Interface de stockage d'objets ; implémentation disque avec écriture atomique et clés validées (anti path traversal). |
 | `media` | URLs de photos signées HMAC-SHA256, expiration alignée sur des fenêtres d'une heure (cacheables). |
 | `geo` | Arrondi des coordonnées (~1 km), distance haversine, distance approximative affichée. |
-| `mailer` | SMTP, ou journalisation en développement, ou désactivé en production sans SMTP. |
+| `mailer` | SMTP (envoi en arrière-plan, borné à 30 s), ou journalisation en développement, ou désactivé en production sans SMTP. |
 | `realtime` | Hub WebSocket en mémoire, interface `Publisher`. |
 
 ### 2.2 Features
@@ -139,7 +139,7 @@ il y a exactement un match et une conversation.
 | Autorisation | Toutes les règles sont vérifiées côté serveur : propriété des photos/notifications, appartenance aux conversations, blocages, visibilité des profils, majorité, compatibilité des likes. |
 | Validation | Binding strict, normalisation (emails, espaces, caractères de contrôle), longueurs en runes, listes fermées, UUID, pagination bornée. |
 | Abus | Rate limiting par IP (auth, récupération, WebSocket) et par utilisateur (écritures, uploads, swipes, messages), corps JSON ≤ 1 Mo, proxies de confiance explicites. |
-| Vie privée | Email et date de naissance jamais exposés ; coordonnées arrondies (~1 km) et jamais renvoyées ; distance affichée par paliers et masquable ; mode pause ; métadonnées des photos supprimées. |
+| Vie privée | Email et date de naissance jamais exposés ; coordonnées arrondies (~1 km) et jamais renvoyées ; distance affichée par paliers et masquable ; mode pause (ni découverte ni likes) ; métadonnées des photos supprimées. |
 | En-têtes | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS derrière HTTPS ; CSP restrictive sur les médias. |
 | Données | Suppression en cascade à la suppression de compte, fichiers effacés, connexions temps réel fermées. |
 | Secrets | Uniquement par variables d'environnement ; `EXPO_PUBLIC_*` est public et ne contient que l'URL de l'API. |

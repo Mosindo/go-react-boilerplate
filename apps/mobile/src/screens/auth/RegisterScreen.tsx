@@ -1,3 +1,4 @@
+import { useNavigation } from "@react-navigation/native";
 import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { errorMessage } from "../../api/client";
@@ -7,6 +8,7 @@ import { Button, Chip, Screen, Text, TextField, TopBar } from "../../ui";
 import { isValidEmail, passwordProblem } from "../../utils/validation";
 
 export default function RegisterScreen() {
+  const navigation = useNavigation();
   const { signIn } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -70,6 +72,12 @@ export default function RegisterScreen() {
           selected={adult}
           onPress={() => setAdult((v) => !v)}
           testID="register-adult"
+        />
+        <Button
+          label="Lire les règles et l'usage de mes données"
+          variant="ghost"
+          onPress={() => navigation.navigate("Guidelines")}
+          testID="register-guidelines"
         />
         {error ? (
           <Text tone="danger" accessibilityLiveRegion="polite" testID="register-error">

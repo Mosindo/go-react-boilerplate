@@ -1,16 +1,20 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { chatApi, discoveryApi, notificationsApi, profileApi, safetyApi } from "../api/endpoints";
 import type { Conversation, Message, MessagesPage, OwnProfile, Page } from "../api/types";
+import { emitDeckEvent } from "../screens/discover/deckEvents";
 import { keys } from "./queryClient";
 
 export function useOwnProfile() {
   return useQuery({ queryKey: keys.profile, queryFn: profileApi.getOwn });
 }
 
-/** Writes a fresh OwnProfile returned by a mutation into the cache. */
+/** Writes a fresh OwnProfile returned by a mutation into the cache and renews the deck, which depends on it. */
 export function useSetProfile() {
   const client = useQueryClient();
-  return (profile: OwnProfile) => client.setQueryData(keys.profile, profile);
+  return (profile: OwnProfile) => {
+    client.setQueryData(keys.profile, profile);
+    emitDeckEvent({ type: "stale" });
+  };
 }
 
 export function useInterests() {

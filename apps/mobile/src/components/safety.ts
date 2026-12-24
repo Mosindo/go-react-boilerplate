@@ -2,12 +2,14 @@ import { errorMessage } from "../api/client";
 import { discoveryApi, safetyApi } from "../api/endpoints";
 import type { ReportReason } from "../api/types";
 import { keys, queryClient } from "../hooks/queryClient";
+import { emitDeckEvent } from "../screens/discover/deckEvents";
 import { confirm, openDialog, showToast } from "../ui";
 import { reportReasonLabels } from "../utils/format";
 
 type Target = { userId: string; firstName: string; matchId?: string | null };
 
-function refreshAfterSafetyAction() {
+function refreshAfterSafetyAction(userId: string) {
+  emitDeckEvent({ type: "removed", userId });
   void queryClient.invalidateQueries({ queryKey: keys.conversations });
   void queryClient.invalidateQueries({ queryKey: keys.likes });
   void queryClient.invalidateQueries({ queryKey: keys.blocks });
@@ -33,7 +35,7 @@ export async function openSafetyMenu(target: Target): Promise<boolean> {
       }
       await discoveryApi.unmatch(target.matchId);
       showToast("Match annulé.");
-      refreshAfterSafetyAction();
+      refreshAfterSafetyAction(target.userId);
       return true;
     }
     if (choice === "block") {
@@ -49,7 +51,7 @@ export async function openSafetyMenu(target: Target): Promise<boolean> {
       }
       await safetyApi.block(target.userId);
       showToast(`${target.firstName} est bloqué·e.`, "success");
-      refreshAfterSafetyAction();
+      refreshAfterSafetyAction(target.userId);
       return true;
     }
     if (choice === "report") {
@@ -66,7 +68,7 @@ export async function openSafetyMenu(target: Target): Promise<boolean> {
       }
       await safetyApi.report(target.userId, reason as ReportReason, "");
       showToast("Merci, votre signalement a été envoyé.", "success");
-      refreshAfterSafetyAction();
+      refreshAfterSafetyAction(target.userId);
       return true;
     }
   } catch (e) {

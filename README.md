@@ -114,7 +114,7 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Aucu
 | `ALLOWED_ORIGINS` | non | vide | Origines web autorisées par CORS (les apps natives n'en ont pas besoin). |
 | `TRUSTED_PROXIES` | non | vide | IPs/CIDR des reverse proxies de confiance pour `X-Forwarded-For`. Vide = aucun. |
 | `UPLOAD_DIR` | non | `./data/uploads` | Dossier de stockage des photos (volume `uploads` sous Compose). |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | non | — | Envoi des codes de récupération. Sans SMTP : code affiché dans les logs en développement, jamais en production. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | non | — | Envoi des codes de récupération. Sans SMTP : code affiché dans les logs en développement, jamais en production. `SMTP_FROM` accepte `Meetsme <no-reply@exemple.fr>`. |
 | `POSTGRES_PASSWORD` | non | `postgres` | Mot de passe Postgres du Compose local. |
 | `EXPO_PUBLIC_API_URL` | non | `http://localhost:18080` (dev) | URL de l'API pour l'app. **Publique par nature** : n'y mettez jamais de secret. Sur un téléphone physique, utilisez l'IP LAN de votre machine. |
 | `SEED_PASSWORD` | non | `DemoPassword1` | Mot de passe des comptes de démo. |
@@ -292,6 +292,12 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
   unmatch ou un blocage est définitif pour la découverte. Compatibilité **mutuelle** (genre recherché, tranche d'âge,
   distance la plus restrictive des deux). Classement : intérêts communs, activité récente, proximité, derrière une
   interface `Ranker` pour faire évoluer l'algorithme.
+- **Pause et modération** : un profil en pause ou en cours de vérification ne peut ni découvrir ni liker (codes
+  `profile_paused` et `profile_under_review`) ; sinon l'autre personne serait notifiée d'un like qu'elle ne verrait
+  jamais. Matchs et conversations restent accessibles.
+- **Règles et données** : écran lisible avant l'inscription et depuis « Moi ». Il décrit le fonctionnement réel de
+  l'app ; les mentions légales et la politique de confidentialité de l'exploitant (identité, contact, durées) restent à
+  fournir avant une mise en ligne publique.
 - **Photos** : type détecté par le contenu (JPEG/PNG/WebP), 10 Mo et 40 Mpx max, ré-encodées en JPEG côté serveur
   (supprime EXIF/GPS et tout contenu caché, applique l'orientation), 1600 px max ; compression et recadrage 4:5 dès
   l'appareil. Servies via des URLs signées HMAC à durée limitée (cacheables), jamais listables.

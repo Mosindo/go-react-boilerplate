@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 
 	"example.com/api/internal/platform/apperr"
@@ -29,6 +30,7 @@ const (
 	resetCodeTTL         = 15 * time.Minute
 	resetCodeMinInterval = time.Minute
 	resetCodeMaxAttempts = 5
+	mailTimeout          = 30 * time.Second
 	minPasswordLength    = 8
 	maxPasswordBytes     = 72 // bcrypt hard limit
 )
@@ -60,6 +62,7 @@ type Service struct {
 	mailer    mailer.Mailer
 	storage   storage.Storage
 	realtime  Realtime
+	mails     sync.WaitGroup // emails being delivered in the background
 }
 
 func NewService(repo Repository, jwtSecret []byte, m mailer.Mailer, s storage.Storage, rt Realtime) *Service {
@@ -193,11 +196,25 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 	}
 
 	body := fmt.Sprintf("Bonjour,\n\nVoici votre code de récupération Meetsme : %s\n\nIl expire dans 15 minutes. Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.\n", code)
-	if err := s.mailer.Send(ctx, stored.User.Email, "Votre code de récupération Meetsme", body); err != nil {
-		// The code exists; the user can retry after the minimum interval.
-		log.Printf(`{"event":"password_reset_mail_failed","error":%q}`, err.Error())
-	}
+	// Delivered in the background: waiting for the mail server would make the
+	// response slower for registered emails, and so reveal them.
+	s.mails.Add(1)
+	go func() {
+		defer s.mails.Done()
+		mailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailTimeout)
+		defer cancel()
+		if err := s.mailer.Send(mailCtx, stored.User.Email, "Votre code de récupération Meetsme", body); err != nil {
+			// The code exists; the user can retry after the minimum interval.
+			log.Printf(`{"event":"password_reset_mail_failed","error":%q}`, err.Error())
+		}
+	}()
 	return nil
+}
+
+// WaitForMails blocks until pending emails are delivered or have timed out.
+// Call it once the HTTP server no longer accepts requests.
+func (s *Service) WaitForMails() {
+	s.mails.Wait()
 }
 
 // ResetPassword verifies the code, sets the new password and signs the user

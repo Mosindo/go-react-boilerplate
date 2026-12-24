@@ -5,6 +5,7 @@ export type AuthStackParamList = {
   Login: undefined;
   Register: undefined;
   ForgotPassword: { email?: string } | undefined;
+  Guidelines: undefined;
 };
 
 export type TabParamList = {
@@ -26,6 +27,7 @@ export type MainStackParamList = {
   Privacy: undefined;
   BlockedUsers: undefined;
   DeleteAccount: undefined;
+  Guidelines: undefined;
 };
 
 declare global {

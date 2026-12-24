@@ -153,6 +153,8 @@ const localizedMessages: Record<string, string> = {
   photo_limit_reached: "Vous pouvez ajouter jusqu'à 6 photos.",
   profile_incomplete: "Complétez votre profil et ajoutez une photo pour découvrir des profils.",
   profile_unavailable: "Ce profil n'est plus disponible.",
+  profile_paused: "Votre profil est en pause. Réactivez-le pour découvrir et liker des profils.",
+  profile_under_review: "Votre profil est en cours de vérification : la découverte est suspendue pour le moment.",
   already_swiped: "Vous avez déjà répondu à ce profil.",
   conversation_not_found: "Cette conversation n'est plus disponible.",
   message_too_long: "Message limité à 2000 caractères.",

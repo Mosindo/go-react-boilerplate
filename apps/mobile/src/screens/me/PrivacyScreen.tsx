@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { StyleSheet, Switch, View } from "react-native";
+import { Platform, StyleSheet, Switch, View } from "react-native";
 import { errorMessage } from "../../api/client";
 import { profileApi } from "../../api/endpoints";
 import { useOwnProfile, useSetProfile } from "../../hooks/queries";
@@ -71,6 +71,7 @@ export default function PrivacyScreen() {
         accessibilityLabel={label}
         trackColor={{ true: colors.primary, false: colors.borderStrong }}
         thumbColor={colors.surface}
+        {...(Platform.OS === "web" ? { activeThumbColor: colors.surface } : null)}
         testID={testID}
       />
     </View>
@@ -83,7 +84,7 @@ export default function PrivacyScreen() {
         <Card>
           {toggleRow(
             "Apparaître dans la découverte",
-            "Désactivez pour faire une pause : vos matchs et conversations restent accessibles.",
+            "Désactivez pour faire une pause : plus de découverte ni de likes, mais vos matchs et conversations restent accessibles.",
             p.isVisible,
             (v) => updateSettings(v, p.showDistance),
             "privacy-visible"

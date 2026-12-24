@@ -17,6 +17,7 @@ import ChatScreen from "../screens/chat/ChatScreen";
 import ConversationsScreen from "../screens/chat/ConversationsScreen";
 import DiscoverScreen from "../screens/discover/DiscoverScreen";
 import ProfileDetailScreen from "../screens/discover/ProfileDetailScreen";
+import GuidelinesScreen from "../screens/legal/GuidelinesScreen";
 import LikesScreen from "../screens/likes/LikesScreen";
 import BlockedUsersScreen from "../screens/me/BlockedUsersScreen";
 import DeleteAccountScreen from "../screens/me/DeleteAccountScreen";
@@ -103,6 +104,7 @@ function SignedInApp() {
         <MainStack.Screen name="Privacy" component={PrivacyScreen} />
         <MainStack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
         <MainStack.Screen name="DeleteAccount" component={DeleteAccountScreen} />
+        <MainStack.Screen name="Guidelines" component={GuidelinesScreen} />
       </MainStack.Navigator>
       <MatchModal />
     </>
@@ -145,6 +147,7 @@ export function RootNavigator() {
           <AuthStack.Screen name="Login" component={LoginScreen} />
           <AuthStack.Screen name="Register" component={RegisterScreen} />
           <AuthStack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
+          <AuthStack.Screen name="Guidelines" component={GuidelinesScreen} />
         </AuthStack.Navigator>
       ) : !me?.profileComplete ? (
         <OnboardingStack.Navigator screenOptions={{ headerShown: false }}>

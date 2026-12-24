@@ -55,6 +55,10 @@ async function register(page, prefix) {
   const email = `${prefix}_${Date.now()}@web.meetsme.test`;
   await page.goto(`http://localhost:${PORT}/`);
   await page.getByTestId("welcome-register").click();
+  await page.getByTestId("register-guidelines").click();
+  await page.getByRole("heading", { name: "Règles de bienveillance" }).waitFor();
+  await shot(page, `${prefix}-00-guidelines`);
+  await page.getByTestId("guidelines-screen").getByTestId("topbar-back").click();
   await page.getByTestId("register-email").fill(email);
   await page.getByTestId("register-password").fill(PASSWORD);
   await page.getByTestId("register-adult").click();
@@ -103,6 +107,16 @@ async function onboard(page, { name, gender, interestedIn, prefix }) {
   await shot(page, `${prefix}-03-location`);
   await page.getByTestId("onboarding-next").click();
   await page.getByTestId("discover-screen").waitFor();
+}
+
+async function toggleVisibility(page) {
+  await page.getByTestId("tab-me").click();
+  await page.getByTestId("me-privacy").click();
+  const saved = page.waitForResponse((r) => r.url().endsWith("/me/settings") && r.request().method() === "PUT");
+  await page.getByRole("switch", { name: "Apparaître dans la découverte" }).click();
+  if (!(await saved).ok()) throw new Error("visibility was not saved");
+  await page.getByTestId("topbar-back").click();
+  await page.getByTestId("tab-discover").click();
 }
 
 // Test accounts are always deleted through the public API, even on failure.
@@ -161,11 +175,16 @@ async function main() {
     await onboard(ana, { name: "Ana", gender: "woman", interestedIn: ["man"], prefix: "ana" });
     await onboard(leo, { name: "Leo", gender: "man", interestedIn: ["woman"], prefix: "leo" });
 
-    step("Ana discovers Leo and likes him");
-    // Ana finished onboarding before Leo existed: refresh her empty deck.
+    step("Ana pauses her profile, then resumes: her deck is renewed");
+    // Ana finished onboarding before Leo existed, so her deck is empty.
     await ana.getByTestId("discover-empty").waitFor();
     await shot(ana, "ana-03b-empty-deck");
-    await ana.getByRole("button", { name: "Actualiser" }).click();
+    await toggleVisibility(ana);
+    await ana.getByTestId("discover-paused").waitFor();
+    await shot(ana, "ana-03c-paused");
+    await toggleVisibility(ana);
+
+    step("Ana discovers Leo and likes him");
     await ana.getByTestId("discover-card").waitFor();
     await ana.getByLabel(/^Leo, \d+ ans$/).waitFor();
     await shot(ana, "ana-04-discover");
@@ -215,8 +234,12 @@ async function main() {
     await ana.getByText("C'est un match !").first().waitFor();
     await shot(ana, "ana-08-notifications");
 
-    step("Leo deletes his account from the app");
+    step("Ana, answered from the Likes tab, is gone from Leo's deck");
     await leo.getByTestId("chat-back").click();
+    await leo.getByTestId("tab-discover").click();
+    await leo.getByTestId("discover-empty").waitFor();
+
+    step("Leo deletes his account from the app");
     await leo.getByTestId("tab-me").click();
     await leo.getByTestId("me-delete").click();
     await leo.getByTestId("delete-password").fill(PASSWORD);

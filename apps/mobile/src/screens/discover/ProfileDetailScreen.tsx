@@ -16,6 +16,7 @@ import type { MainStackParamList } from "../../navigation/types";
 import { useTheme } from "../../theme";
 import { Button, Chip, ErrorState, IconButton, LoadingState, Text, showToast } from "../../ui";
 import { formatDistance, genderLabels, goalLabels } from "../../utils/format";
+import { emitDeckEvent } from "./deckEvents";
 
 type Props = NativeStackScreenProps<MainStackParamList, "ProfileDetail">;
 
@@ -57,6 +58,7 @@ export default function ProfileDetailScreen({ navigation, route }: Props) {
     setActing(true);
     try {
       const result = await discoveryApi.swipe(profile.userId, action);
+      emitDeckEvent({ type: "removed", userId: profile.userId });
       void client.invalidateQueries({ queryKey: keys.likes });
       if (result.matched && result.match) {
         void client.invalidateQueries({ queryKey: keys.conversations });
@@ -65,6 +67,7 @@ export default function ProfileDetailScreen({ navigation, route }: Props) {
       navigation.goBack();
     } catch (e) {
       if (e instanceof ApiError && e.code === "already_swiped") {
+        emitDeckEvent({ type: "removed", userId: profile.userId });
         showToast("Vous avez déjà répondu à ce profil.");
         navigation.goBack();
       } else {

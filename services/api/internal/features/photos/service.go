@@ -125,8 +125,11 @@ func (s *Service) processAndStore(ctx context.Context, userID string, data []byt
 	case <-ctx.Done():
 		return newPhoto{}, ErrBusy
 	}
-	img, err := ProcessImage(data)
-	<-s.slots
+	img, err := func() (ProcessedImage, error) {
+		// Deferred so that a panicking decoder cannot leak the slot.
+		defer func() { <-s.slots }()
+		return ProcessImage(data)
+	}()
 	if err != nil {
 		return newPhoto{}, err
 	}

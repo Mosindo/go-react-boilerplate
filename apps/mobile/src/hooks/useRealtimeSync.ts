@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { realtime, type RealtimeEvent } from "../api/realtime";
 import type { MatchInfo } from "../api/types";
+import { emitDeckEvent } from "../screens/discover/deckEvents";
 import { showToast } from "../ui";
 import { getActiveConversation } from "./activeConversation";
 import { keys, queryClient } from "./queryClient";
@@ -58,6 +59,7 @@ export function useRealtimeSync(currentUserId: string | null, onMatch: (match: M
           break;
         }
         case "match.new":
+          emitDeckEvent({ type: "removed", userId: event.data.profile.userId });
           void queryClient.invalidateQueries({ queryKey: keys.conversations });
           void queryClient.invalidateQueries({ queryKey: keys.likes });
           onMatchRef.current(event.data);

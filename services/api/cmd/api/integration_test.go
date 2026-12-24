@@ -40,9 +40,13 @@ const testDomain = "@it.meetsme.test"
 type captureMailer struct {
 	mu   sync.Mutex
 	last map[string]string
+	gate chan struct{} // when set, delivery waits until it is closed
 }
 
 func (m *captureMailer) Send(_ context.Context, to, _, body string) error {
+	if m.gate != nil {
+		<-m.gate
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.last == nil {
@@ -63,6 +67,7 @@ type env struct {
 	srv       *httptest.Server
 	pool      *pgxpool.Pool
 	mail      *captureMailer
+	auth      *auth.Service
 	uploadDir string
 }
 
@@ -103,7 +108,7 @@ func setup(t *testing.T) *env {
 		cleanup()
 		pool.Close()
 	})
-	return &env{t: t, srv: srv, pool: pool, mail: mail, uploadDir: uploadDir}
+	return &env{t: t, srv: srv, pool: pool, mail: mail, auth: application.auth, uploadDir: uploadDir}
 }
 
 type user struct {
@@ -123,6 +128,17 @@ func (r resp) json(t *testing.T, dst any) {
 	if err := json.Unmarshal(r.Body, dst); err != nil {
 		t.Fatalf("decode %s: %v", r.Body, err)
 	}
+}
+
+// recoveryCode returns the last code emailed to an address.
+func (e *env) recoveryCode(email string) string {
+	e.t.Helper()
+	e.auth.WaitForMails()
+	code := regexp.MustCompile(`\b\d{8}\b`).FindString(e.mail.lastTo(email))
+	if code == "" {
+		e.t.Fatalf("no recovery code sent: %q", e.mail.lastTo(email))
+	}
+	return code
 }
 
 func (e *env) do(method, path, token string, body any) resp {
@@ -361,10 +377,7 @@ func TestPasswordRecovery(t *testing.T) {
 
 	e.expect(e.do("POST", "/auth/password/forgot", "", map[string]string{"email": "ghost" + testDomain}), 202, "forgot unknown email")
 	e.expect(e.do("POST", "/auth/password/forgot", "", map[string]string{"email": u.Email}), 202, "forgot")
-	code := regexp.MustCompile(`\b\d{8}\b`).FindString(e.mail.lastTo(u.Email))
-	if code == "" {
-		t.Fatalf("no recovery code sent: %q", e.mail.lastTo(u.Email))
-	}
+	code := e.recoveryCode(u.Email)
 
 	wrong := "00000000"
 	if code == wrong {
@@ -1150,4 +1163,68 @@ func TestRestoreDismissesOpenReports(t *testing.T) {
 	if !held() {
 		t.Fatal("three new reports must hold the profile again")
 	}
+}
+
+// A slow mail server must not delay the answer: that would tell registered
+// emails from unknown ones.
+func TestForgotPasswordDoesNotWaitForMail(t *testing.T) {
+	e := setup(t)
+	u := e.register("slowmail")
+	e.mail.gate = make(chan struct{})
+
+	answered := make(chan int, 1)
+	go func() {
+		answered <- e.do("POST", "/auth/password/forgot", "", map[string]string{"email": u.Email}).Status
+	}()
+	select {
+	case status := <-answered:
+		if status != 202 {
+			t.Errorf("expected 202, got %d", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the answer waited for the mail server")
+	}
+	close(e.mail.gate)
+	e.recoveryCode(u.Email)
+}
+
+func TestHiddenProfilesCannotDiscoverOrLike(t *testing.T) {
+	e := setup(t)
+	iris := e.register("iris")
+	hugo := e.register("hugo")
+	e.onboard(iris, "Iris", "woman", []string{"man"}, nil)
+	e.onboard(hugo, "Hugo", "man", []string{"woman"}, nil)
+
+	like := map[string]string{"targetUserId": iris.ID, "action": "like"}
+	expectRefused := func(code string) {
+		t.Helper()
+		for _, r := range []resp{e.do("POST", "/swipes", hugo.Access, like), e.do("GET", "/discover", hugo.Access, nil)} {
+			e.expect(r, 409, code)
+			if !strings.Contains(string(r.Body), code) {
+				t.Fatalf("expected %s, got %s", code, r.Body)
+			}
+		}
+	}
+
+	e.expect(e.do("PUT", "/me/settings", hugo.Access, map[string]bool{"isVisible": false, "showDistance": true}), 200, "pause")
+	expectRefused("profile_paused")
+	e.expect(e.do("PUT", "/me/settings", hugo.Access, map[string]bool{"isVisible": true, "showDistance": true}), 200, "resume")
+
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `UPDATE profiles SET moderation_hidden_at = NOW() WHERE user_id = $1`, hugo.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectRefused("profile_under_review")
+	var notified int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE user_id = $1`, iris.ID).Scan(&notified); err != nil {
+		t.Fatal(err)
+	}
+	if notified != 0 {
+		t.Fatalf("a refused like must not notify anyone, got %d notifications", notified)
+	}
+
+	if err := safety.NewPGRepository(e.pool).Restore(ctx, hugo.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.swipe(hugo, iris.ID, "like")
 }

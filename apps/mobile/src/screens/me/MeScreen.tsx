@@ -59,7 +59,7 @@ export default function MeScreen() {
         <Card style={{ backgroundColor: colors.primarySoft, borderColor: colors.primarySoft, marginBottom: spacing.md }}>
           <Text weight="semibold">Votre profil est en pause</Text>
           <Text variant="label" tone="muted">
-            Vous n’apparaissez plus dans la découverte. Réactivez-le dans Confidentialité.
+            Vous n’apparaissez plus dans la découverte et ne pouvez pas liker. Réactivez-le dans Confidentialité.
           </Text>
         </Card>
       ) : null}
@@ -97,6 +97,12 @@ export default function MeScreen() {
         />
         <ListRow icon="ban-outline" label="Personnes bloquées" onPress={() => navigation.navigate("BlockedUsers")} />
         <ListRow icon="notifications-outline" label="Notifications" onPress={() => navigation.navigate("Notifications")} />
+        <ListRow
+          icon="document-text-outline"
+          label="Règles et données"
+          onPress={() => navigation.navigate("Guidelines")}
+          testID="me-guidelines"
+        />
       </Card>
 
       <Card style={{ marginTop: spacing.md }}>

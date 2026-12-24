@@ -6,19 +6,26 @@ import { discoveryApi } from "../../api/endpoints";
 import type { PublicProfile, SwipeAction } from "../../api/types";
 import { showMatch } from "../../components/matchStore";
 import { keys, queryClient } from "../../hooks/queryClient";
-import { useUnreadNotifications } from "../../hooks/queries";
+import { useOwnProfile, useUnreadNotifications } from "../../hooks/queries";
 import { useTheme } from "../../theme";
 import { Button, EmptyState, ErrorState, IconButton, LoadingState, Screen, Text, showToast } from "../../ui";
 import { ProfileCard } from "./ProfileCard";
+import { onDeckEvent } from "./deckEvents";
 import { excludeIds, mergeDeck, swipeDecision } from "./deck";
 
 const PREFETCH_BELOW = 3;
+
+/** The server suspended discovery for this user: their own profile tells why. */
+function isSuspended(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === "profile_paused" || error.code === "profile_under_review");
+}
 
 export default function DiscoverScreen() {
   const navigation = useNavigation();
   const { colors, spacing, fonts } = useTheme();
   const { width } = useWindowDimensions();
   const unread = useUnreadNotifications();
+  const own = useOwnProfile().data;
 
   const [deck, setDeck] = useState<PublicProfile[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -26,14 +33,17 @@ export default function DiscoverScreen() {
   const [exhausted, setExhausted] = useState(false);
   const answered = useRef(new Set<string>());
   const fetching = useRef(false);
+  const generation = useRef(0);
   const position = useRef(new Animated.ValueXY()).current;
   const animating = useRef(false);
   const deckRef = useRef(deck);
   deckRef.current = deck;
 
   const load = useCallback(async (reset = false) => {
-    if (fetching.current) return;
+    // A reset supersedes any request in flight, whose answer is then ignored.
+    if (fetching.current && !reset) return;
     fetching.current = true;
+    const run = ++generation.current;
     if (reset) {
       setStatus("loading");
       setExhausted(false);
@@ -41,15 +51,18 @@ export default function DiscoverScreen() {
     try {
       const current = reset ? [] : deckRef.current;
       const incoming = await discoveryApi.feed(excludeIds(current, answered.current));
+      if (run !== generation.current) return;
       setDeck((d) => mergeDeck(reset ? [] : d, incoming, answered.current));
       setExhausted(incoming.length === 0);
       setStatus("ready");
       setError(null);
     } catch (e) {
+      if (run !== generation.current) return;
+      if (isSuspended(e)) void queryClient.invalidateQueries({ queryKey: keys.profile });
       setError(errorMessage(e));
       if (reset || deckRef.current.length === 0) setStatus("error");
     } finally {
-      fetching.current = false;
+      if (run === generation.current) fetching.current = false;
     }
   }, []);
 
@@ -57,7 +70,19 @@ export default function DiscoverScreen() {
     void load(true);
   }, [load]);
 
-  // Refresh when coming back to an empty deck (e.g. after changing preferences).
+  useEffect(
+    () =>
+      onDeckEvent((event) => {
+        if (event.type === "stale") {
+          void load(true);
+        } else {
+          setDeck((d) => d.filter((p) => p.userId !== event.userId));
+        }
+      }),
+    [load]
+  );
+
+  // Refresh when coming back to an empty deck: new people may have joined.
   useFocusEffect(
     useCallback(() => {
       if (deckRef.current.length === 0 && status !== "loading") {
@@ -89,7 +114,10 @@ export default function DiscoverScreen() {
       if (e instanceof ApiError && (e.code === "already_swiped" || e.code === "profile_unavailable")) {
         return;
       }
+      // Not recorded: put the card back so the person is not lost.
       answered.current.delete(profile.userId);
+      setDeck((d) => [profile, ...d.filter((p) => p.userId !== profile.userId)]);
+      if (isSuspended(e)) void queryClient.invalidateQueries({ queryKey: keys.profile });
       showToast(errorMessage(e, "Action non enregistrée, réessayez."), "error");
     }
   }, []);
@@ -144,7 +172,27 @@ export default function DiscoverScreen() {
   const next = deck[1];
 
   let body: React.ReactNode;
-  if (status === "loading") {
+  if (own?.underReview) {
+    body = (
+      <EmptyState
+        icon="shield-outline"
+        title="Profil en cours de vérification"
+        message="Suite à plusieurs signalements, la découverte est suspendue le temps qu'un modérateur examine votre profil. Vos conversations restent accessibles."
+        testID="discover-under-review"
+      />
+    );
+  } else if (own && !own.isVisible) {
+    body = (
+      <EmptyState
+        icon="pause-circle-outline"
+        title="Vous êtes en pause"
+        message="Votre profil n'est plus visible. Réactivez-le pour découvrir et liker de nouvelles personnes."
+        actionLabel="Reprendre"
+        onAction={() => navigation.navigate("Privacy")}
+        testID="discover-paused"
+      />
+    );
+  } else if (status === "loading") {
     body = <LoadingState label="On cherche des personnes pour vous…" />;
   } else if (status === "error") {
     body = <ErrorState message={error ?? "Chargement impossible."} onRetry={() => load(true)} />;
