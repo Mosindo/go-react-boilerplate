@@ -30,7 +30,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
 | --- | --- |
 | `config` | Lecture et validation des variables d'environnement (secret JWT robuste, `APP_ENV`, SMTP…). |
 | `db` | Pool pgx et migrations embarquées, appliquées une fois chacune (table `schema_migrations`, verrou consultatif). |
-| `middleware` | Auth JWT (HS256 strict, expiration obligatoire, claims `uid`/`sid`/`typ`), CORS, en-têtes de sécurité, limite de taille des corps, rate limiting (token bucket), logs, request id. |
+| `middleware` | Auth JWT (HS256 strict, expiration obligatoire, claims `uid`/`sid`/`typ`), CORS, en-têtes de sécurité, rate limiting (token bucket), logs, request id. |
 | `httpx` | Réponses d'erreur uniformes `{error, code}`, validation des paramètres (UUID, limites), curseurs de pagination opaques. |
 | `apperr` | Erreurs applicatives typées (statut, code, message) renvoyées par les services. Toute autre erreur devient un 500 générique, journalisé sans fuite d'information. |
 | `storage` | Interface de stockage d'objets ; implémentation disque avec écriture atomique et clés validées (anti path traversal). |
@@ -138,7 +138,7 @@ il y a exactement un match et une conversation.
 | Authentification | bcrypt, politique de mot de passe (8–72 octets, lettre + chiffre), comparaison à temps constant pour les emails inconnus, access token HS256 de 15 min avec `exp` obligatoire et `typ=access`, session vérifiée en base à chaque requête (révocation immédiate), refresh token opaque (256 bits) stocké haché et tourné à chaque usage. |
 | Autorisation | Toutes les règles sont vérifiées côté serveur : propriété des photos/notifications, appartenance aux conversations, blocages, visibilité des profils, majorité, compatibilité des likes. |
 | Validation | Binding strict, normalisation (emails, espaces, caractères de contrôle), longueurs en runes, listes fermées, UUID, pagination bornée. |
-| Abus | Rate limiting par IP (auth, récupération, WebSocket) et par utilisateur (écritures, uploads, swipes, messages), corps JSON ≤ 1 Mo, proxies de confiance explicites. |
+| Abus | Rate limiting par IP (auth, récupération, WebSocket) et par utilisateur (écritures, position, uploads, swipes, messages), corps JSON ≤ 1 Mo, proxies de confiance explicites. |
 | Vie privée | Email et date de naissance jamais exposés ; coordonnées arrondies (~1 km) et jamais renvoyées ; distance affichée par paliers et masquable ; mode pause (ni découverte ni likes) ; métadonnées des photos supprimées. |
 | En-têtes | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS derrière HTTPS ; CSP restrictive sur les médias. |
 | Données | Suppression en cascade à la suppression de compte, fichiers effacés, connexions temps réel fermées. |
