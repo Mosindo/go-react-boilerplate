@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { errorMessage } from "../../api/client";
+import { ApiError, errorMessage } from "../../api/client";
 import { chatApi } from "../../api/endpoints";
 import type { Message } from "../../api/types";
 import { openSafetyMenu } from "../../components/safety";
@@ -69,7 +69,8 @@ export default function ChatScreen({ navigation, route }: Props) {
       void client.invalidateQueries({ queryKey: keys.conversations });
     } catch (e) {
       client.setQueryData(keys.messages(conversationId), (data: Parameters<typeof removeMessage>[0]) => removeMessage(data, tempId));
-      setDraft(body);
+      // Give the text back without erasing what was typed meanwhile.
+      setDraft((typed) => (typed.trim() ? `${body}\n${typed}`.slice(0, MAX_LENGTH) : body));
       showToast(errorMessage(e, "Message non envoyé."), "error");
     }
   };
@@ -81,7 +82,14 @@ export default function ChatScreen({ navigation, route }: Props) {
     }
   };
 
-  const closed = conversation.isError || messages.isError;
+  // Only a 404 means the conversation is over. After any other failure, keep
+  // showing what is already loaded.
+  const failure = conversation.error ?? messages.error;
+  const closed = [conversation.error, messages.error].some((e) => e instanceof ApiError && e.status === 404);
+  const reload = () => {
+    void conversation.refetch();
+    void messages.refetch();
+  };
 
   const renderMessage = ({ item, index }: { item: Message; index: number }) => {
     const mine = item.senderId === me?.id;
@@ -153,6 +161,8 @@ export default function ChatScreen({ navigation, route }: Props) {
         <LoadingState />
       ) : closed ? (
         <ErrorState message="Cette conversation n'est plus disponible." />
+      ) : !messages.data ? (
+        <ErrorState message={errorMessage(failure)} onRetry={reload} />
       ) : (
         <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={0}>
           <FlatList

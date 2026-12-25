@@ -54,6 +54,7 @@ var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("timing-equalizer-password
 type Realtime interface {
 	realtime.Publisher
 	Disconnect(userID string)
+	DisconnectSession(userID, sessionID string)
 }
 
 type Service struct {
@@ -157,7 +158,15 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	if tokenHash == "" {
 		return ErrInvalidRefreshToken
 	}
-	return s.repo.RevokeSessionByTokenHash(ctx, tokenHash)
+	session, err := s.repo.RevokeSessionByTokenHash(ctx, tokenHash)
+	if errors.Is(err, errRepoNotFound) {
+		return nil // already signed out
+	}
+	if err != nil {
+		return err
+	}
+	s.realtime.DisconnectSession(session.UserID, session.ID)
+	return nil
 }
 
 func (s *Service) Me(ctx context.Context, userID string) (Me, error) {

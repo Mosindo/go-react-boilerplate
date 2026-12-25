@@ -14,14 +14,14 @@ import (
 func newTestServer(t *testing.T) (*Hub, string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	hub := NewHub(func(token string) (string, time.Time, error) {
+	hub := NewHub(func(token string) (Identity, error) {
 		if token == "good" {
-			return "user-1", time.Now().Add(time.Minute), nil
+			return Identity{UserID: "user-1", SessionID: "session-1", ExpiresAt: time.Now().Add(time.Minute)}, nil
 		}
 		if token == "unchecked" {
-			return "", time.Time{}, ErrUnavailable
+			return Identity{}, ErrUnavailable
 		}
-		return "", time.Time{}, errors.New("bad token")
+		return Identity{}, errors.New("bad token")
 	}, nil)
 	r := gin.New()
 	r.GET("/ws", hub.Handler())

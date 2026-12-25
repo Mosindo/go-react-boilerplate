@@ -99,7 +99,7 @@ export default function ConversationsScreen() {
       <TopBar title="Messages" large />
       {query.isLoading ? (
         <LoadingState />
-      ) : query.isError ? (
+      ) : query.isError && !query.data ? (
         <ErrorState message={errorMessage(query.error)} onRetry={() => query.refetch()} />
       ) : (
         <FlatList

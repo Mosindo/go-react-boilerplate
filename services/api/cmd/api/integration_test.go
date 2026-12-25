@@ -965,6 +965,7 @@ type eventStream struct {
 	mu     sync.Mutex
 	events []string
 	conn   *websocket.Conn
+	closed chan struct{} // closed when the server ends the connection
 }
 
 func (e *env) listen(u user) *eventStream {
@@ -977,8 +978,9 @@ func (e *env) listen(u user) *eventStream {
 	if err := conn.WriteJSON(map[string]string{"type": "auth", "token": u.Access}); err != nil {
 		e.t.Fatal(err)
 	}
-	s := &eventStream{conn: conn}
+	s := &eventStream{conn: conn, closed: make(chan struct{})}
 	go func() {
+		defer close(s.closed)
 		for {
 			var evt struct {
 				Type string `json:"type"`
@@ -1227,4 +1229,38 @@ func TestHiddenProfilesCannotDiscoverOrLike(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.swipe(hugo, iris.ID, "like")
+}
+
+func TestJSONBodyIsCappedWhateverTheContentType(t *testing.T) {
+	e := setup(t)
+	body := `{"email":"` + strings.Repeat("a", 2<<20) + `"}`
+	for _, contentType := range []string{"application/json", "multipart/form-data; boundary=x"} {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/auth/login", strings.NewReader(body))
+		req.Header.Set("Content-Type", contentType)
+		e.expect(e.send(req), 413, contentType)
+	}
+}
+
+func TestSignOutClosesOnlyItsOwnRealtimeConnection(t *testing.T) {
+	e := setup(t)
+	phone := e.register("devices")
+	var out struct {
+		AccessToken string `json:"accessToken"`
+	}
+	e.do("POST", "/auth/login", "", map[string]string{"email": phone.Email, "password": "Password123"}).json(t, &out)
+	tablet := user{ID: phone.ID, Access: out.AccessToken}
+	phoneStream, tabletStream := e.listen(phone), e.listen(tablet)
+
+	e.expect(e.do("POST", "/auth/logout", "", map[string]string{"refreshToken": phone.Refresh}), 204, "logout")
+	select {
+	case <-phoneStream.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the signed-out device must stop receiving events")
+	}
+	select {
+	case <-tabletStream.closed:
+		t.Fatal("other devices must stay connected")
+	case <-time.After(200 * time.Millisecond):
+	}
+	e.expect(e.do("POST", "/auth/logout", "", map[string]string{"refreshToken": phone.Refresh}), 204, "logout is idempotent")
 }

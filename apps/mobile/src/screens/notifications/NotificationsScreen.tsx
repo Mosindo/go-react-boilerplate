@@ -51,7 +51,7 @@ export default function NotificationsScreen() {
       />
       {query.isLoading ? (
         <LoadingState />
-      ) : query.isError ? (
+      ) : query.isError && !query.data ? (
         <ErrorState message={errorMessage(query.error)} onRetry={() => query.refetch()} />
       ) : (
         <FlatList

@@ -45,16 +45,23 @@ type Publisher interface {
 // token. The client then retries with a backoff instead of refreshing it.
 var ErrUnavailable = errors.New("realtime: authentication unavailable")
 
-// Authenticator validates an access token and returns the user id and the
-// moment the token expires.
-type Authenticator func(token string) (userID string, expiresAt time.Time, err error)
+// Identity is what a valid access token proves.
+type Identity struct {
+	UserID    string
+	SessionID string
+	ExpiresAt time.Time
+}
+
+// Authenticator validates an access token.
+type Authenticator func(token string) (Identity, error)
 
 type client struct {
-	userID string
-	seq    uint64
-	send   chan []byte
-	once   sync.Once
-	done   chan struct{}
+	userID    string
+	sessionID string
+	seq       uint64
+	send      chan []byte
+	once      sync.Once
+	done      chan struct{}
 }
 
 func (c *client) close() {
@@ -111,6 +118,18 @@ func (h *Hub) Disconnect(userID string) {
 	defer h.mu.RUnlock()
 	for c := range h.clients[userID] {
 		c.close()
+	}
+}
+
+// DisconnectSession closes the connections opened by one session (sign-out);
+// the user's other devices stay connected.
+func (h *Hub) DisconnectSession(userID, sessionID string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.clients[userID] {
+		if c.sessionID == sessionID {
+			c.close()
+		}
 	}
 }
 
@@ -179,7 +198,7 @@ func (h *Hub) Handler() gin.HandlerFunc {
 			closeWith(conn, websocket.ClosePolicyViolation, "auth required")
 			return
 		}
-		userID, expiresAt, err := h.authenticate(frame.Token)
+		identity, err := h.authenticate(frame.Token)
 		if errors.Is(err, ErrUnavailable) {
 			closeWith(conn, websocket.CloseInternalServerErr, "unavailable")
 			return
@@ -189,18 +208,18 @@ func (h *Hub) Handler() gin.HandlerFunc {
 			return
 		}
 
-		c := &client{userID: userID, send: make(chan []byte, sendBufferSize), done: make(chan struct{})}
+		c := &client{userID: identity.UserID, sessionID: identity.SessionID, send: make(chan []byte, sendBufferSize), done: make(chan struct{})}
 		h.register(c)
 		defer h.unregister(c)
 		if h.onConnect != nil {
-			go h.onConnect(userID)
+			go h.onConnect(identity.UserID)
 		}
 
 		ready, _ := json.Marshal(Event{Type: "ready"})
 		c.send <- ready
 
 		go h.readLoop(conn, c)
-		h.writeLoop(conn, c, expiresAt)
+		h.writeLoop(conn, c, identity.ExpiresAt)
 	}
 }
 

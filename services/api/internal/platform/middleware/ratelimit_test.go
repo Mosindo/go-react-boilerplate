@@ -48,3 +48,15 @@ func TestRateLimiterSweepsIdleBuckets(t *testing.T) {
 		t.Fatal("idle bucket should have been swept")
 	}
 }
+
+func TestIPKeyGroupsIPv6Subscribers(t *testing.T) {
+	if ipKey("2001:db8:1:2::1") != ipKey("2001:db8:1:2:ffff::9") {
+		t.Fatal("addresses of the same /64 must share a bucket")
+	}
+	if ipKey("2001:db8:1:2::1") == ipKey("2001:db8:1:3::1") {
+		t.Fatal("different /64 must not share a bucket")
+	}
+	if ipKey("::ffff:192.0.2.1") != "192.0.2.1" || ipKey("192.0.2.1") == ipKey("192.0.2.2") {
+		t.Fatal("IPv4 addresses must keep one bucket each")
+	}
+}

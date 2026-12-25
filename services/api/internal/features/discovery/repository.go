@@ -14,7 +14,6 @@ import (
 )
 
 var (
-	errRepoNoProfile     = errors.New("discovery: viewer profile incomplete")
 	errRepoTargetInvalid = errors.New("discovery: target not available")
 	errRepoAlreadySwiped = errors.New("discovery: already swiped")
 	errRepoNotFound      = errors.New("discovery: not found")

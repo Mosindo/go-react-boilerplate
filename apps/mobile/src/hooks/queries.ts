@@ -97,6 +97,16 @@ export function insertMessage(data: MessagesData | undefined, message: Message, 
   return { ...data, pages };
 }
 
+/**
+ * Inserts a message received in realtime. The sender also gets their own
+ * message this way, often before the HTTP response: it then takes the place of
+ * the oldest identical optimistic copy instead of showing twice.
+ */
+export function receiveMessage(data: MessagesData | undefined, message: Message): MessagesData | undefined {
+  const pending = data?.pages[0]?.messages.filter((m) => m.pending && m.senderId === message.senderId && m.body === message.body);
+  return insertMessage(data, message, pending?.at(-1)?.id);
+}
+
 export function removeMessage(data: MessagesData | undefined, id: string): MessagesData | undefined {
   if (!data) {
     return data;

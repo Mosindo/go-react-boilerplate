@@ -46,7 +46,7 @@ export default function LikesScreen() {
       </Text>
       {likes.isLoading ? (
         <LoadingState />
-      ) : likes.isError ? (
+      ) : likes.isError && !likes.data ? (
         <ErrorState message={errorMessage(likes.error)} onRetry={() => likes.refetch()} />
       ) : (
         <FlatList

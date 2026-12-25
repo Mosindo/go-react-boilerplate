@@ -28,10 +28,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   stay valid for up to 15 minutes.
 - A photo being uploaded while the account is deleted no longer leaves its file on disk.
 
+- JSON bodies are capped at 1 MB whatever their declared `Content-Type`: announcing `multipart/form-data` lifted the cap,
+  so anyone could make the API buffer very large requests.
+- Signing out also closes the realtime connection of that session; it kept receiving events for up to 15 minutes.
+- Position updates are limited to 10 per hour, so that moving around cannot be used to locate a member.
+- IP rate limits count an IPv6 /64 as one client. `X-Request-ID` values are validated before being logged.
+
 ### Removed
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- Being offline, or a server restart, no longer signs people out at startup: the app offers to try again.
+- A session refreshed while signing out can no longer come back to life.
+- Conversations, messages, likes and notifications already on screen stay there when a refresh fails; the chat used to
+  announce "conversation no longer available" on a mere network error.
+- The other person is notified of a like or match even if the swiper loses their connection right after swiping.
+- A message sent no longer shows twice for an instant, and text typed while it was failing is kept.
+- The discovery deck is renewed after 55 minutes, before its photo links expire.
+- Session refreshes have their own, looser limit: phones sharing a carrier IP could block each other.
 - Paused or held profiles can no longer like: the other person was notified of a like missing from their list.
 - The discovery deck follows actions made elsewhere: people answered, blocked or matched from their full profile leave
   it, and changing preferences, position or visibility renews it. A swipe that fails to save puts the card back.

@@ -30,7 +30,8 @@ import PrivacyScreen from "../screens/me/PrivacyScreen";
 import NotificationsScreen from "../screens/notifications/NotificationsScreen";
 import OnboardingScreen from "../screens/onboarding/OnboardingScreen";
 import { useTheme } from "../theme";
-import { LoadingState, Screen } from "../ui";
+import { networkErrorMessage } from "../api/client";
+import { Button, ErrorState, LoadingState, Screen } from "../ui";
 import type { AuthStackParamList, MainStackParamList, TabParamList } from "./types";
 
 const AuthStack = createNativeStackNavigator<AuthStackParamList>();
@@ -112,7 +113,7 @@ function SignedInApp() {
 }
 
 export function RootNavigator() {
-  const { status, me } = useAuth();
+  const { status, me, retry, signOut } = useAuth();
   const theme = useTheme();
 
   const navTheme = useMemo<NavTheme>(() => {
@@ -135,6 +136,15 @@ export function RootNavigator() {
     return (
       <Screen>
         <LoadingState />
+      </Screen>
+    );
+  }
+
+  if (status === "unreachable") {
+    return (
+      <Screen testID="unreachable-screen">
+        <ErrorState message={networkErrorMessage()} onRetry={retry} />
+        <Button label="Se déconnecter" variant="ghost" onPress={() => void signOut()} />
       </Screen>
     );
   }

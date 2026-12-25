@@ -12,6 +12,7 @@ type Listener = (tokens: Tokens | null) => void;
 
 const STORAGE_KEY = "meetsme.session.v1";
 const REFRESH_MARGIN_MS = 30_000;
+const REFRESH_TIMEOUT_MS = 20_000;
 
 let tokens: Tokens | null = null;
 let refreshing: Promise<Tokens | null> | null = null;
@@ -88,8 +89,9 @@ export function tokenExpiry(accessToken: string): number {
 }
 
 /**
- * Rotates the refresh token. Concurrent callers share one request; a failed
- * refresh ends the session.
+ * Rotates the refresh token. Concurrent callers share one request. The session
+ * ends only when the server rejects the token: a network or server failure
+ * resolves to null and keeps it for a later attempt.
  */
 export function refreshTokens(): Promise<Tokens | null> {
   if (refreshing) {
@@ -100,12 +102,18 @@ export function refreshTokens(): Promise<Tokens | null> {
     return Promise.resolve(null);
   }
   refreshing = (async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
     try {
       const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ refreshToken: current.refreshToken })
+        body: JSON.stringify({ refreshToken: current.refreshToken }),
+        signal: controller.signal
       });
+      if (tokens !== current) {
+        return null; // Signed out or switched account meanwhile: never revive the old session.
+      }
       if (!response.ok) {
         if (response.status === 401 || response.status === 400) {
           await setSession(null);
@@ -113,6 +121,9 @@ export function refreshTokens(): Promise<Tokens | null> {
         return null;
       }
       const data = (await response.json()) as AuthResponse;
+      if (tokens !== current) {
+        return null;
+      }
       const next = { accessToken: data.accessToken, refreshToken: data.refreshToken };
       await setSession(next);
       return next;
@@ -120,6 +131,7 @@ export function refreshTokens(): Promise<Tokens | null> {
       // Network error: keep the session, the next request will retry.
       return null;
     } finally {
+      clearTimeout(timeout);
       refreshing = null;
     }
   })();

@@ -6,7 +6,7 @@ import { emitDeckEvent } from "../screens/discover/deckEvents";
 import { showToast } from "../ui";
 import { getActiveConversation } from "./activeConversation";
 import { keys, queryClient } from "./queryClient";
-import { bumpConversation, insertMessage, setPeerRead } from "./queries";
+import { bumpConversation, receiveMessage, setPeerRead } from "./queries";
 
 /**
  * Applies realtime events to the React Query cache so every screen updates
@@ -29,7 +29,8 @@ export function useRealtimeSync(currentUserId: string | null, onMatch: (match: M
       if (isConnected && !wasConnected) {
         void queryClient.invalidateQueries({ queryKey: keys.conversations });
         void queryClient.invalidateQueries({ queryKey: ["messages"] });
-        void queryClient.invalidateQueries({ queryKey: keys.unread });
+        void queryClient.invalidateQueries({ queryKey: keys.notifications });
+        void queryClient.invalidateQueries({ queryKey: keys.likes });
       }
       wasConnected = isConnected;
     });
@@ -38,8 +39,8 @@ export function useRealtimeSync(currentUserId: string | null, onMatch: (match: M
       switch (event.type) {
         case "message.new": {
           const message = event.data;
-          queryClient.setQueryData(keys.messages(message.conversationId), (data: Parameters<typeof insertMessage>[0]) =>
-            insertMessage(data, message)
+          queryClient.setQueryData(keys.messages(message.conversationId), (data: Parameters<typeof receiveMessage>[0]) =>
+            receiveMessage(data, message)
           );
           const next = bumpConversation(queryClient.getQueryData(keys.conversations), message, currentUserId, getActiveConversation());
           if (next) {

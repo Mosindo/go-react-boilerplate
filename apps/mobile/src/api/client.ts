@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 import { API_BASE_URL } from "../config";
-import { getValidAccessToken, refreshTokens } from "./session";
+import { getTokens, getValidAccessToken, refreshTokens } from "./session";
 
 export class ApiError extends Error {
   status: number;
@@ -110,6 +110,10 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     if (refreshed) {
       token = refreshed.accessToken;
       response = await send(path, options, token);
+    } else if (getTokens()) {
+      // The refresh failed without being rejected (offline, server restarting):
+      // the session is still good, so this must not look like a sign-out.
+      throw new ApiError(0, "network", networkErrorMessage());
     }
   }
 
@@ -133,6 +137,7 @@ export function errorMessage(error: unknown, fallback = "Une erreur est survenue
 
 const localizedMessages: Record<string, string> = {
   network: networkErrorMessage(),
+  body_too_large: "Contenu trop volumineux.",
   timeout: "Le serveur met trop de temps à répondre. Réessayez.",
   rate_limited: "Doucement ! Trop de requêtes, réessayez dans un instant.",
   invalid_credentials: "Email ou mot de passe incorrect.",

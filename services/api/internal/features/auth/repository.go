@@ -52,7 +52,7 @@ type Repository interface {
 	GetMe(ctx context.Context, userID string) (Me, error)
 	CreateSession(ctx context.Context, userID, tokenHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
 	RotateSession(ctx context.Context, currentHash, nextHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error)
-	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error
+	RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error)
 	SessionActive(ctx context.Context, userID, sessionID string) (bool, error)
 	CreateResetCode(ctx context.Context, userID, codeHash string, expiresAt time.Time, minInterval time.Duration) (bool, error)
 	ActiveResetCode(ctx context.Context, userID string) (ResetCode, error)
@@ -163,11 +163,16 @@ func (r *PGRepository) RotateSession(ctx context.Context, currentHash, nextHash,
 	return session, nil
 }
 
-func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) error {
-	_, err := r.db.Exec(ctx, `
+func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error) {
+	var session StoredSession
+	err := r.db.QueryRow(ctx, `
 		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash)
-	return err
+		RETURNING id, user_id, expires_at
+	`, tokenHash).Scan(&session.ID, &session.UserID, &session.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StoredSession{}, errRepoNotFound
+	}
+	return session, err
 }
 
 // SessionActive reports whether the session exists, belongs to the user and

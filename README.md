@@ -287,6 +287,8 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 - **Localisation** : demandée uniquement quand l'utilisateur appuie sur le bouton, arrondie sur l'appareil puis à
   ~1 km côté serveur avant stockage ; les autres voient une distance arrondie (« à moins de 2 km », puis par paliers de
   5 km au-delà de 10 km), jamais de coordonnées. Sans position, la distance n'est simplement pas utilisée.
+  Les changements de position sont limités à 10 par heure, pour qu'on ne puisse pas localiser quelqu'un en se déplaçant
+  virtuellement.
 - **Matching** : un swipe par paire (clé primaire), match stocké en paire ordonnée unique, verrou consultatif par
   paire pour que deux likes simultanés créent exactement un match ; un profil déjà traité ne réapparaît jamais ; un
   unmatch ou un blocage est définitif pour la découverte. Compatibilité **mutuelle** (genre recherché, tranche d'âge,
@@ -313,3 +315,4 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 - **Session** : access token 15 min + refresh token rotatif à usage unique (30 jours), révoqués à la récupération de
   mot de passe. Chaque requête vérifie que la session du jeton est toujours active : déconnexion, récupération et
   suppression de compte prennent effet immédiatement.
+  Une panne réseau ou serveur ne déconnecte jamais : seul un refus explicite du serveur met fin à la session.

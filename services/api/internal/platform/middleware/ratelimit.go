@@ -3,6 +3,7 @@ package middleware
 import (
 	"math"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -82,10 +83,28 @@ func (l *RateLimiter) sweep(now time.Time) {
 	}
 }
 
+// ipKey groups IPv6 clients by /64: a single subscriber usually controls the
+// whole prefix and could otherwise use a new address for every request.
+func ipKey(raw string) string {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return raw
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	prefix, err := addr.Prefix(64)
+	if err != nil {
+		return raw
+	}
+	return prefix.String()
+}
+
 // RateLimitByIP limits requests per client IP. scope separates counters of
 // different route groups sharing a limiter.
 func RateLimitByIP(l *RateLimiter, scope string) gin.HandlerFunc {
-	return rateLimit(l, func(c *gin.Context) string { return scope + ":ip:" + c.ClientIP() })
+	return rateLimit(l, func(c *gin.Context) string { return scope + ":ip:" + ipKey(c.ClientIP()) })
 }
 
 // RateLimitByUser limits requests per authenticated user (falls back to IP).
@@ -95,7 +114,7 @@ func RateLimitByUser(l *RateLimiter, scope string) gin.HandlerFunc {
 		if userID := c.GetString("userID"); userID != "" {
 			return scope + ":user:" + userID
 		}
-		return scope + ":ip:" + c.ClientIP()
+		return scope + ":ip:" + ipKey(c.ClientIP())
 	})
 }
 

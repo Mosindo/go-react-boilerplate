@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log"
+	"regexp"
 	"sync"
 	"time"
 
@@ -120,10 +121,13 @@ func requestLatencyFromContext(c *gin.Context) int64 {
 	return time.Since(start).Milliseconds()
 }
 
+// requestIDPattern bounds what a caller may inject in logs and echo back.
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
 func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		requestID := c.GetHeader("X-Request-ID")
-		if requestID == "" {
+		if !requestIDPattern.MatchString(requestID) {
 			requestID = generateRequestID()
 		}
 		c.Set("request_id", requestID)

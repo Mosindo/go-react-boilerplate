@@ -34,7 +34,7 @@ export default function BlockedUsersScreen() {
       <TopBar back title="Personnes bloquées" />
       {blocks.isLoading ? (
         <LoadingState />
-      ) : blocks.isError ? (
+      ) : blocks.isError && !blocks.data ? (
         <ErrorState message={errorMessage(blocks.error)} onRetry={() => blocks.refetch()} />
       ) : (
         <FlatList

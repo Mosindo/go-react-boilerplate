@@ -3,6 +3,7 @@
 package httpx
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -32,9 +33,20 @@ func Fail(c *gin.Context, operation string, err error) {
 	c.AbortWithStatusJSON(http.StatusInternalServerError, ErrorBody{Error: "internal error", Code: "internal"})
 }
 
-// BindJSON decodes the request body into dst and writes a 400 on failure.
+// maxJSONBytes caps every JSON request body.
+const maxJSONBytes = 1 << 20
+
+// BindJSON decodes the request body into dst and writes a 4xx on failure. The
+// size cap is applied here, whatever the declared Content-Type, so that no
+// JSON endpoint can be made to buffer an unbounded body.
 func BindJSON(c *gin.Context, dst any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBytes)
 	if err := c.ShouldBindJSON(dst); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, ErrorBody{Error: "request body is too large", Code: "body_too_large"})
+			return false
+		}
 		c.AbortWithStatusJSON(http.StatusBadRequest, ErrorBody{Error: "invalid request body", Code: "invalid_body"})
 		return false
 	}

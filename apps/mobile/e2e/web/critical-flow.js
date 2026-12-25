@@ -227,8 +227,24 @@ async function main() {
     await shot(leo, "leo-06-chat");
     await shot(ana, "ana-07-chat");
 
-    step("notifications screen lists the match");
+    step("Ana keeps her conversations on screen while the server is failing");
+    let failures = 0;
+    const listUrl = (url) => url.pathname === "/conversations";
+    await ana.route(listUrl, (route) => {
+      failures += 1;
+      return route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": "*" }, json: { error: "down", code: "unavailable" } });
+    });
+    await ana.getByTestId("chat-input").fill("On en parle ce soir ?");
+    await ana.getByTestId("chat-send").click(); // refreshes the list: one try, two retries
     await ana.getByTestId("chat-back").click();
+    for (let i = 0; i < 100 && failures < 3; i++) await ana.waitForTimeout(100);
+    await ana.waitForTimeout(300);
+    if (failures < 3) throw new Error(`expected 3 failed refreshes, got ${failures}`);
+    if ((await ana.getByText("Oups").count()) > 0) throw new Error("loaded conversations were replaced by an error");
+    await ana.getByText("Vous : On en parle ce soir ?").waitFor();
+    await ana.unroute(listUrl);
+
+    step("notifications screen lists the match");
     await ana.getByTestId("tab-discover").click();
     await ana.getByTestId("open-notifications").click();
     await ana.getByText("C'est un match !").first().waitFor();

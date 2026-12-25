@@ -62,15 +62,15 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 
 	authRepo := auth.NewPGRepository(pool)
 
-	hub := realtime.NewHub(func(token string) (string, time.Time, error) {
+	hub := realtime.NewHub(func(token string) (realtime.Identity, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		claims, err := middleware.Authenticate(ctx, jwtSecret, authRepo.SessionActive, token)
 		if err != nil && !errors.Is(err, middleware.ErrInvalidToken) {
 			log.Printf(`{"event":"realtime_auth_failed","error":%q}`, err.Error())
-			return "", time.Time{}, realtime.ErrUnavailable
+			return realtime.Identity{}, realtime.ErrUnavailable
 		}
-		return claims.UserID, claims.ExpiresAt, err
+		return realtime.Identity{UserID: claims.UserID, SessionID: claims.SessionID, ExpiresAt: claims.ExpiresAt}, err
 	}, func(userID string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -96,23 +96,26 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	r.Use(middleware.RequestStart())
 	r.Use(middleware.RequestMetrics())
 	r.Use(middleware.RequestLogger())
-	r.Use(middleware.BodyLimit(1 << 20))
 
 	requireUser := middleware.RequireUser(jwtSecret, authRepo.SessionActive)
 
 	// Abuse protection. These limits are generous on purpose: Meetsme never
 	// limits likes or messages as a product rule, only to stop bots.
 	authLimit := middleware.RateLimitByIP(middleware.NewRateLimiter(20, time.Minute), "auth")
+	refreshLimit := middleware.RateLimitByIP(middleware.NewRateLimiter(300, time.Minute), "refresh")
 	resetLimit := middleware.RateLimitByIP(middleware.NewRateLimiter(5, 15*time.Minute), "reset")
 	writeLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(60, time.Minute), "write")
+	// Moving around at will while changing the distance filter would let someone
+	// locate a member; nobody genuinely moves more often than this.
+	locationLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(10, time.Hour), "location")
 	uploadLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(20, 10*time.Minute), "upload")
 	swipeLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(120, time.Minute), "swipe")
 	messageLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(40, time.Minute), "message")
 
 	r.GET("/health", platformhandlers.NewHealthHandler(pool))
 	r.GET("/ws", middleware.RateLimitByIP(middleware.NewRateLimiter(30, time.Minute), "ws"), hub.Handler())
-	auth.RegisterRoutes(r, auth.NewHandler(authService), requireUser, authLimit, resetLimit)
-	profiles.RegisterRoutes(r, profiles.NewHandler(profilesService), requireUser, writeLimit)
+	auth.RegisterRoutes(r, auth.NewHandler(authService), requireUser, authLimit, refreshLimit, resetLimit)
+	profiles.RegisterRoutes(r, profiles.NewHandler(profilesService), requireUser, writeLimit, locationLimit)
 	photos.RegisterRoutes(r, photos.NewHandler(photosService), requireUser, uploadLimit, writeLimit)
 	discovery.RegisterRoutes(r, discovery.NewHandler(discoveryService), requireUser, swipeLimit)
 	chat.RegisterRoutes(r, chat.NewHandler(chatService), requireUser, messageLimit)

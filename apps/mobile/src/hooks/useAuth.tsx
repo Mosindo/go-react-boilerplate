@@ -1,18 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { ApiError } from "../api/client";
 import { authApi } from "../api/endpoints";
 import { realtime } from "../api/realtime";
 import { getTokens, loadSession, onSessionChange, setSession } from "../api/session";
 import type { AuthResponse, Me } from "../api/types";
+import { dismissMatch } from "../components/matchStore";
 import { keys, queryClient } from "./queryClient";
 
-type AuthStatus = "booting" | "signedOut" | "signedIn";
+/** "unreachable": a session is stored but the server could not confirm it at startup. */
+type AuthStatus = "booting" | "unreachable" | "signedOut" | "signedIn";
 
 type AuthContextValue = {
   status: AuthStatus;
   me: Me | null;
   signIn: (response: AuthResponse) => Promise<void>;
   signOut: () => Promise<void>;
+  /** Tries again to restore the stored session. */
+  retry: () => void;
   refreshMe: () => Promise<Me | null>;
 };
 
@@ -21,10 +24,12 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("booting");
   const [me, setMe] = useState<Me | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   const resetLocalState = useCallback(() => {
     realtime.stop();
     queryClient.clear();
+    dismissMatch();
     setMe(null);
     setStatus("signedOut");
   }, []);
@@ -43,19 +48,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!active) return;
         setMe(current);
         setStatus("signedIn");
-      } catch (error) {
-        if (!active) return;
-        if (error instanceof ApiError && error.status === 401) {
-          await setSession(null);
-        }
-        // Offline at startup with a stored session: stay signed out until
-        // the user retries, never show stale private data.
-        setStatus("signedOut");
+      } catch {
+        // A rejected session has already been cleared by the API client.
+        // Otherwise keep it: being offline must not sign anyone out.
+        if (active) setStatus(getTokens() ? "unreachable" : "signedOut");
       }
     })();
     return () => {
       active = false;
     };
+  }, [attempt]);
+
+  const retry = useCallback(() => {
+    setStatus("booting");
+    setAttempt((n) => n + 1);
   }, []);
 
   // A failed refresh anywhere in the app ends the session here.
@@ -108,7 +114,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const value = useMemo(() => ({ status, me, signIn, signOut, refreshMe }), [status, me, signIn, signOut, refreshMe]);
+  const value = useMemo(() => ({ status, me, signIn, signOut, retry, refreshMe }), [status, me, signIn, signOut, retry, refreshMe]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

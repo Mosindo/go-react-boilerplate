@@ -1,6 +1,6 @@
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, PanResponder, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Animated, AppState, PanResponder, StyleSheet, View, useWindowDimensions } from "react-native";
 import { ApiError, errorMessage } from "../../api/client";
 import { discoveryApi } from "../../api/endpoints";
 import type { PublicProfile, SwipeAction } from "../../api/types";
@@ -14,6 +14,8 @@ import { onDeckEvent } from "./deckEvents";
 import { excludeIds, mergeDeck, swipeDecision } from "./deck";
 
 const PREFETCH_BELOW = 3;
+/** Photo links last at least an hour: renew an older deck before they break. */
+const DECK_MAX_AGE_MS = 55 * 60_000;
 
 /** The server suspended discovery for this user: their own profile tells why. */
 function isSuspended(error: unknown): boolean {
@@ -34,6 +36,7 @@ export default function DiscoverScreen() {
   const answered = useRef(new Set<string>());
   const fetching = useRef(false);
   const generation = useRef(0);
+  const loadedAt = useRef(0);
   const position = useRef(new Animated.ValueXY()).current;
   const animating = useRef(false);
   const deckRef = useRef(deck);
@@ -54,6 +57,7 @@ export default function DiscoverScreen() {
       if (run !== generation.current) return;
       setDeck((d) => mergeDeck(reset ? [] : d, incoming, answered.current));
       setExhausted(incoming.length === 0);
+      if (reset) loadedAt.current = Date.now();
       setStatus("ready");
       setError(null);
     } catch (e) {
@@ -82,12 +86,19 @@ export default function DiscoverScreen() {
     [load]
   );
 
-  // Refresh when coming back to an empty deck: new people may have joined.
+  const isOutdated = () => loadedAt.current > 0 && Date.now() - loadedAt.current > DECK_MAX_AGE_MS;
+
+  // Refresh when coming back to an empty deck (new people may have joined) or
+  // to an old one.
   useFocusEffect(
     useCallback(() => {
-      if (deckRef.current.length === 0 && status !== "loading") {
+      if ((deckRef.current.length === 0 && status !== "loading") || isOutdated()) {
         void load(true);
       }
+      const appState = AppState.addEventListener("change", (state) => {
+        if (state === "active" && isOutdated()) void load(true);
+      });
+      return () => appState.remove();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [load])
   );

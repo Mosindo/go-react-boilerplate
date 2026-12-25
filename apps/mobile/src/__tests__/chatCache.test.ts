@@ -1,6 +1,6 @@
 import type { InfiniteData } from "@tanstack/react-query";
 import type { Conversation, Message, MessagesPage, Page } from "../api/types";
-import { bumpConversation, clearUnread, insertMessage, removeMessage, setPeerRead } from "../hooks/queries";
+import { bumpConversation, clearUnread, insertMessage, receiveMessage, removeMessage, setPeerRead } from "../hooks/queries";
 
 const msg = (id: string, conversationId = "c1", senderId = "peer"): Message => ({
   id,
@@ -37,6 +37,14 @@ describe("message cache", () => {
     data = insertMessage(data, msg("m2", "c1", "me"), "pending-1");
     data = insertMessage(data, msg("m2", "c1", "me"));
     expect(data?.pages[0].messages.map((m) => m.id)).toEqual(["m2", "m1"]);
+  });
+
+  it("replaces one optimistic copy when my own message arrives in realtime first", () => {
+    const pending = (id: string) => ({ ...msg(id, "c1", "me"), body: "ok", pending: true });
+    let data = receiveMessage(messages([pending("pending-2"), pending("pending-1"), msg("m1")]), { ...msg("m2", "c1", "me"), body: "ok" });
+    expect(data?.pages[0].messages.map((m) => m.id)).toEqual(["m2", "pending-2", "m1"]);
+    data = insertMessage(data, { ...msg("m2", "c1", "me"), body: "ok" }, "pending-1");
+    expect(data?.pages[0].messages.map((m) => m.id)).toEqual(["m2", "pending-2", "m1"]);
   });
 
   it("removes failed optimistic messages", () => {

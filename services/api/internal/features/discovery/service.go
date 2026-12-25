@@ -24,6 +24,9 @@ var (
 	ErrMatchNotFound     = apperr.NotFound("match_not_found", "match not found")
 )
 
+// announceTimeout bounds the notifications sent after a recorded swipe.
+const announceTimeout = 10 * time.Second
+
 // Notifier creates in-app notifications.
 type Notifier interface {
 	Notify(ctx context.Context, userID, kind, title, body string, data map[string]string)
@@ -107,6 +110,11 @@ func (s *Service) Swipe(ctx context.Context, userID, targetID, action string) (S
 		return SwipeResponse{}, err
 	}
 
+	// The answer is recorded for good: the other person must be told even if
+	// the swiper closes the app right now, which cancels the request context.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTimeout)
+	defer cancel()
+
 	if action == ActionLike && !result.Matched {
 		s.notifier.Notify(ctx, targetID, notifications.TypeLikeReceived,
 			"Quelqu'un vous a liké",
@@ -118,11 +126,11 @@ func (s *Service) Swipe(ctx context.Context, userID, targetID, action string) (S
 		return SwipeResponse{Matched: false}, nil
 	}
 
+	s.announceMatch(ctx, targetID, userID, result)
 	mine, err := s.matchInfo(ctx, userID, targetID, result)
 	if err != nil {
 		return SwipeResponse{}, err
 	}
-	s.announceMatch(ctx, targetID, userID, result)
 	return SwipeResponse{Matched: true, Match: &mine}, nil
 }
 
