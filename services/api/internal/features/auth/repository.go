@@ -14,6 +14,7 @@ import (
 
 var (
 	errRepoEmailExists = errors.New("auth: email already exists")
+	errRepoEmailBanned = errors.New("auth: email banned")
 	errRepoNotFound    = errors.New("auth: not found")
 )
 
@@ -70,14 +71,19 @@ func NewPGRepository(db *pgxpool.Pool) *PGRepository {
 	return &PGRepository{db: db}
 }
 
+// CreateUser fails with errRepoEmailBanned when a moderator banned the email.
 func (r *PGRepository) CreateUser(ctx context.Context, email, passwordHash string) (User, error) {
 	var user User
 	err := r.db.QueryRow(ctx, `
 		INSERT INTO users (email, password_hash)
-		VALUES ($1, $2)
+		SELECT $1, $2
+		WHERE NOT EXISTS (SELECT 1 FROM banned_emails WHERE email_hash = $3)
 		RETURNING id, email, created_at
-	`, email, passwordHash).Scan(&user.ID, &user.Email, &user.CreatedAt)
+	`, email, passwordHash, hashToken(email)).Scan(&user.ID, &user.Email, &user.CreatedAt)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, errRepoEmailBanned
+		}
 		if isUniqueViolation(err) {
 			return User{}, errRepoEmailExists
 		}
@@ -295,6 +301,23 @@ func (r *PGRepository) CompletePasswordReset(ctx context.Context, userID, codeID
 // the photo storage keys and active match partners so the caller can delete
 // files and notify partners.
 func (r *PGRepository) DeleteUser(ctx context.Context, userID string) (DeletedAccount, error) {
+	return r.deleteUser(ctx, userID, false)
+}
+
+// BanUser deletes the account like DeleteUser, refuses its email for future
+// sign-ups and closes the open reports against it. Used by cmd/moderate.
+func (r *PGRepository) BanUser(ctx context.Context, userID string) (DeletedAccount, error) {
+	return r.deleteUser(ctx, userID, true)
+}
+
+// UnbanEmail lets a banned email sign up again. It reports whether the email
+// was banned.
+func (r *PGRepository) UnbanEmail(ctx context.Context, email string) (bool, error) {
+	tag, err := r.db.Exec(ctx, `DELETE FROM banned_emails WHERE email_hash = $1`, hashToken(email))
+	return tag.RowsAffected() == 1, err
+}
+
+func (r *PGRepository) deleteUser(ctx context.Context, userID string, ban bool) (DeletedAccount, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return DeletedAccount{}, err
@@ -346,12 +369,28 @@ func (r *PGRepository) DeleteUser(ctx context.Context, userID string) (DeletedAc
 		return DeletedAccount{}, err
 	}
 
-	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	if ban {
+		// Before the deletion, which detaches the reports from the account.
+		if _, err := tx.Exec(ctx, `
+			UPDATE reports SET status = 'actioned', reviewed_at = NOW() WHERE reported_id = $1 AND status = 'open'
+		`, userID); err != nil {
+			return DeletedAccount{}, err
+		}
+	}
+	var email string
+	err = tx.QueryRow(ctx, `DELETE FROM users WHERE id = $1 RETURNING email`, userID).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DeletedAccount{}, errRepoNotFound
+	}
 	if err != nil {
 		return DeletedAccount{}, err
 	}
-	if tag.RowsAffected() == 0 {
-		return DeletedAccount{}, errRepoNotFound
+	if ban {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO banned_emails (email_hash) VALUES ($1) ON CONFLICT DO NOTHING
+		`, hashToken(email)); err != nil {
+			return DeletedAccount{}, err
+		}
 	}
 	return result, tx.Commit(ctx)
 }

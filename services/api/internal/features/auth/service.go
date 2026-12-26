@@ -37,6 +37,7 @@ const (
 
 var (
 	ErrEmailExists         = apperr.Conflict("email_taken", "an account already exists for this email")
+	ErrEmailBanned         = apperr.Forbidden("email_banned", "this email can no longer be used to sign up")
 	ErrInvalidCredentials  = apperr.Unauthorized("invalid_credentials", "invalid email or password")
 	ErrInvalidRefreshToken = apperr.Unauthorized("invalid_refresh_token", "session expired, please sign in again")
 	ErrUserNotFound        = apperr.Unauthorized("user_not_found", "account not found")
@@ -87,6 +88,9 @@ func (s *Service) Register(ctx context.Context, email, password, userAgent, ipAd
 	if err != nil {
 		if errors.Is(err, errRepoEmailExists) {
 			return Tokens{}, Me{}, ErrEmailExists
+		}
+		if errors.Is(err, errRepoEmailBanned) {
+			return Tokens{}, Me{}, ErrEmailBanned
 		}
 		return Tokens{}, Me{}, err
 	}

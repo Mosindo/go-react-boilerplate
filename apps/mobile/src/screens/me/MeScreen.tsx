@@ -96,6 +96,12 @@ export default function MeScreen() {
           testID="me-privacy"
         />
         <ListRow icon="ban-outline" label="Personnes bloquées" onPress={() => navigation.navigate("BlockedUsers")} />
+        <ListRow
+          icon="heart-dislike-outline"
+          label="Anciens matchs"
+          onPress={() => navigation.navigate("EndedMatches")}
+          testID="me-ended-matches"
+        />
         <ListRow icon="notifications-outline" label="Notifications" onPress={() => navigation.navigate("Notifications")} />
         <ListRow
           icon="document-text-outline"

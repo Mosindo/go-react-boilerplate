@@ -48,7 +48,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
 | `photos` | Upload, remplacement, suppression (positions compactées), ordre (photo principale = position 0), service des fichiers via URL signée. |
 | `discovery` | Fil de découverte (candidats compatibles + classement), swipes, création des matchs, likes reçus, unmatch. |
 | `chat` | Conversations (une par match), messages paginés, accusés de lecture, suppression locale (liste et historique effacés pour l'appelant seulement). |
-| `safety` | Blocages, signalements (avec blocage automatique et masquage à 3 signalements). |
+| `safety` | Blocages, signalements (avec blocage automatique et masquage à 3 signalements), matchs terminés encore signalables (30 jours). |
 | `notifications` | Notifications in-app créées uniquement par le serveur, lecture, compteur, regroupement des likes. |
 
 ## 3. Modèle de données
@@ -72,6 +72,7 @@ données. Les signalements gardent une ligne avec références mises à `NULL`.
 | `messages` | corps 1–2000 caractères | `(conversation_id, created_at DESC, id DESC)` |
 | `blocks` | PK `(blocker_id, blocked_id)` | `(blocked_id, blocker_id)` |
 | `reports` | raison ∈ liste fermée, statut, un rapport par paire auteur/cible | `(status, created_at)`, `(reported_id, created_at)` |
+| `banned_emails` | empreinte SHA-256 de l'email (PK), vérifiée à l'inscription ; aucune référence au compte supprimé | PK |
 | `notifications` | type ∈ {match.new, like.received}, données JSON | `(user_id, created_at, id)`, non lues |
 
 ## 4. Flux critiques

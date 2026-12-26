@@ -124,10 +124,10 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Aucu
 - Les migrations SQL sont dans `services/api/internal/platform/db/migrations/` et embarquées dans le binaire.
 - Au démarrage, chaque fichier est appliqué **une seule fois**, dans l'ordre, dans une transaction, et enregistré dans
   `schema_migrations`. Un verrou consultatif PostgreSQL empêche deux instances de migrer en même temps.
-- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `004_xxx.sql` (ne jamais modifier une migration déjà appliquée).
+- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `005_xxx.sql` (ne jamais modifier une migration déjà appliquée).
 - Tables : `users`, `sessions`, `password_reset_codes`, `profiles`, `preferences`, `interests`, `user_interests`,
   `photos`, `swipes` (likes et passes), `matches`, `conversations`, `conversation_participants`, `messages`, `blocks`,
-  `reports`, `notifications`. Contraintes, clés étrangères, unicités et index sont détaillés dans
+  `reports`, `notifications`, `banned_emails`. Contraintes, clés étrangères, unicités et index sont détaillés dans
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 > Cette version remplace entièrement le schéma de l'ancien boilerplate SaaS. Sur une base de développement existante,
@@ -251,9 +251,12 @@ lever (`restore`), et la personne concernée est informée dans l'app. Outil d'e
 
 ```bash
 docker compose exec api ./moderate reports                 # signalements ouverts
+docker compose exec api ./moderate messages <reportId>     # derniers messages entre les deux personnes concernées
 docker compose exec api ./moderate resolve <reportId> dismissed   # ou reviewed / actioned
 docker compose exec api ./moderate restore <userId>        # rendre un profil visible après revue (classe ses signalements ouverts)
-docker compose exec api ./moderate delete-user <userId>    # bannir : supprime le compte et ses photos
+docker compose exec api ./moderate ban <userId>            # bannir : supprime le compte et refuse son email à l'inscription
+docker compose exec api ./moderate unban <email>           # lever un bannissement
+docker compose exec api ./moderate delete-user <userId>    # supprimer le compte et ses photos, sans bannir
 # Sans Docker : cd services/api && go run ./cmd/moderate reports
 ```
 
@@ -271,7 +274,7 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 | Photos | `GET/POST /me/photos`, `PUT /me/photos/order`, `PUT/DELETE /me/photos/:photoId`, `GET /media/photos/:photoId?e=&s=` (URL signée) |
 | Matching | `GET /discover?limit=&exclude=`, `POST /swipes`, `GET /likes`, `DELETE /matches/:matchId` |
 | Chat | `GET /conversations`, `GET/DELETE /conversations/:id`, `GET/POST /conversations/:id/messages`, `POST /conversations/:id/read` |
-| Sécurité | `GET/POST /blocks`, `DELETE /blocks/:userId`, `POST /reports` |
+| Sécurité | `GET/POST /blocks`, `DELETE /blocks/:userId`, `POST /reports`, `GET /matches/ended` |
 | Notifications | `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/:id/read`, `POST /notifications/read-all` |
 | Temps réel | `GET /ws` (WebSocket : envoyer `{"type":"auth","token":"…"}` puis recevoir `message.new`, `conversation.read`, `match.new`, `match.removed`, `notification.new`) |
 
@@ -307,7 +310,12 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
   en cas de blocage. Temps réel par WebSocket authentifié par un premier message (pas de token dans l'URL), resynchro
   automatique à la reconnexion. « Supprimer la conversation » l'efface pour soi seulement (liste et historique) ;
   si l'autre écrit à nouveau, seuls les nouveaux messages apparaissent.
-- **Signalement** = blocage immédiat + rapport confidentiel ; masquage automatique à 3 signalements distincts.
+- **Signalement** = blocage immédiat + rapport confidentiel ; masquage automatique à 3 signalements distincts. Un match
+  terminé reste signalable 30 jours (« Moi » → « Anciens matchs ») : annuler le match ne protège pas un harceleur.
+- **Bannissement** : seule l'empreinte SHA-256 de l'email est conservée. L'email n'étant pas vérifié à l'inscription, une
+  personne bannie peut revenir avec une autre adresse : c'est un frein, pas une barrière.
+- **Accusés de lecture** : un message reçu quand l'app est en arrière-plan ou l'onglet masqué reste « Envoyé » jusqu'au
+  retour de la personne.
 - **Suppression de compte** : mot de passe redemandé, suppression en cascade de toutes les données personnelles et
   des fichiers photos ; les signalements restent (anonymisés) pour l'historique de modération.
 - **Notifications** : in-app + temps réel (match, likes regroupés). Les notifications push natives ne sont pas

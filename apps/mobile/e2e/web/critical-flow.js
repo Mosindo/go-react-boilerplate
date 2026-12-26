@@ -119,6 +119,44 @@ async function toggleVisibility(page) {
   await page.getByTestId("tab-discover").click();
 }
 
+// Makes a page believe its browser tab is hidden or shown.
+async function setTabHidden(page, hidden) {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (value ? "hidden" : "visible") });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+}
+
+async function call(method, route, token, body) {
+  const form = body instanceof FormData;
+  const res = await fetch(`${API}${route}`, {
+    method,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(form ? {} : { "Content-Type": "application/json" }) },
+    body: form ? body : JSON.stringify(body)
+  });
+  if (!res.ok) throw new Error(`${method} ${route}: ${res.status} ${await res.text()}`);
+  return res.status === 204 ? null : res.json();
+}
+
+/** Through the API: Max matches the given user, writes to them, then ends the match. */
+async function matchThenLeave(email, geo, emails) {
+  const target = await call("POST", "/auth/login", null, { email, password: PASSWORD });
+  const maxEmail = `max_${Date.now()}@web.meetsme.test`;
+  const max = await call("POST", "/auth/register", null, { email: maxEmail, password: PASSWORD });
+  emails.push(maxEmail);
+  await call("PUT", "/me/profile", max.accessToken, { firstName: "Max", birthdate: "1994-03-14", gender: "man" });
+  await call("PUT", "/me/preferences", max.accessToken, { interestedIn: ["woman"], ageMin: 18, ageMax: 99, maxDistanceKm: 50 });
+  await call("PUT", "/me/location", max.accessToken, geo);
+  const photo = new FormData();
+  photo.append("photo", new Blob([makePng(480, 600, 120)], { type: "image/png" }), "max.png");
+  await call("POST", "/me/photos", max.accessToken, photo);
+  await call("POST", "/swipes", max.accessToken, { targetUserId: target.user.id, action: "like" });
+  const { match } = await call("POST", "/swipes", target.accessToken, { targetUserId: max.user.id, action: "like" });
+  await call("POST", `/conversations/${match.conversationId}/messages`, max.accessToken, { body: "Message déplacé" });
+  await call("DELETE", `/matches/${match.matchId}`, max.accessToken, {});
+}
+
 // Test accounts are always deleted through the public API, even on failure.
 async function deleteAccounts(emails) {
   for (const email of emails) {
@@ -227,6 +265,17 @@ async function main() {
     await shot(leo, "leo-06-chat");
     await shot(ana, "ana-07-chat");
 
+    step("a message received in a hidden tab is only read once the tab is shown");
+    await setTabHidden(leo, true);
+    await ana.getByTestId("chat-input").fill("Tu es toujours là ?");
+    await ana.getByTestId("chat-send").click();
+    await leo.getByText("Tu es toujours là ?").waitFor({ timeout: 10000 });
+    await ana.getByTestId("message-receipt").filter({ hasText: "Envoyé" }).waitFor();
+    await ana.waitForTimeout(500);
+    if ((await ana.getByTestId("message-receipt").innerText()) !== "Envoyé") throw new Error("message read in a hidden tab");
+    await setTabHidden(leo, false);
+    await ana.getByTestId("message-receipt").filter({ hasText: "Lu" }).waitFor({ timeout: 10000 });
+
     step("Ana keeps her conversations on screen while the server is failing");
     let failures = 0;
     const listUrl = (url) => url.pathname === "/conversations";
@@ -263,11 +312,24 @@ async function main() {
     await leo.getByTestId("dialog-ok").click();
     await leo.getByTestId("welcome-screen").waitFor();
 
-    step("Ana's conversation disappears in realtime, then she signs out");
+    step("Ana's conversation disappears in realtime");
     await ana.getByTestId("topbar-back").click();
     await ana.getByTestId("tab-messages").click();
     await ana.getByText("Aucun match pour l'instant").waitFor({ timeout: 10000 });
+
+    step("Max matches Ana, writes and unmatches: Ana can still report him");
+    await matchThenLeave(emails[0], geo, emails);
+    await ana.getByTestId("match-continue").click();
     await ana.getByTestId("tab-me").click();
+    await ana.getByTestId("me-ended-matches").click();
+    await ana.getByTestId("report-ended-Max").waitFor();
+    await shot(ana, "ana-09-ended-matches");
+    await ana.getByTestId("report-ended-Max").click();
+    await ana.getByTestId("dialog-harassment").click();
+    await ana.getByText("Aucun match terminé récemment").waitFor({ timeout: 10000 });
+    await ana.getByTestId("ended-matches-screen").getByTestId("topbar-back").click();
+
+    step("Ana signs out");
     await ana.getByTestId("me-logout").click();
     await ana.getByTestId("dialog-ok").click();
     await ana.getByTestId("welcome-screen").waitFor();

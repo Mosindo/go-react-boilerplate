@@ -8,6 +8,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- "Anciens matchs" screen (`GET /matches/ended`): a match ended less than 30 days ago can still be reported. Unmatching
+  used to make someone impossible to report.
+- `moderate messages <reportId>` shows the messages behind a report, `moderate ban <userId>` / `unban <email>` refuse or
+  allow an email at sign-up. `delete-user` alone let the person register again at once.
 - "Règles et données" screen (community rules, data practices, safety tips), readable before sign-up and from the
   profile tab. Sign-up asked to accept rules that were not written anywhere.
 
@@ -38,6 +42,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- Messages received while the app is in the background, or its browser tab hidden, are no longer marked as read.
 - Being offline, or a server restart, no longer signs people out at startup: the app offers to try again.
 - A session refreshed while signing out can no longer come back to life.
 - Conversations, messages, likes and notifications already on screen stay there when a refresh fails; the chat used to

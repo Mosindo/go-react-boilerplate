@@ -73,6 +73,11 @@ export function useBlocks() {
   return useQuery({ queryKey: keys.blocks, queryFn: safetyApi.blocks });
 }
 
+export function useEndedMatches() {
+  // Always checked on opening: the other person may have just left.
+  return useQuery({ queryKey: keys.endedMatches, queryFn: safetyApi.endedMatches, staleTime: 0 });
+}
+
 /** Total unread messages across loaded conversations (tab badge). */
 export function useUnreadMessages(): number {
   const { data } = useConversations();

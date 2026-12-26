@@ -26,6 +26,7 @@ export type MainStackParamList = {
   Preferences: undefined;
   Privacy: undefined;
   BlockedUsers: undefined;
+  EndedMatches: undefined;
   DeleteAccount: undefined;
   Guidelines: undefined;
 };

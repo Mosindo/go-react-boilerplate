@@ -21,6 +21,27 @@ type BlockedUser struct {
 	BlockedAt time.Time `json:"blockedAt"`
 }
 
+// EndedMatch is a former match that can still be reported.
+type EndedMatch struct {
+	MatchID   string    `json:"matchId"`
+	UserID    string    `json:"userId"`
+	FirstName string    `json:"firstName"`
+	MatchedAt time.Time `json:"matchedAt"`
+	EndedAt   time.Time `json:"endedAt"`
+}
+
+type EndedMatchesResponse struct {
+	Matches []EndedMatch `json:"matches"`
+}
+
+// ReportedMessage is a message exchanged between a reporter and the person
+// they reported, shown to moderators only.
+type ReportedMessage struct {
+	FromReported bool
+	Body         string
+	CreatedAt    time.Time
+}
+
 type BlocksResponse struct {
 	Blocks []BlockedUser `json:"blocks"`
 }

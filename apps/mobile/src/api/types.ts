@@ -146,6 +146,14 @@ export type AppNotification = {
   readAt: string | null;
 };
 
+export type EndedMatch = {
+  matchId: string;
+  userId: string;
+  firstName: string;
+  matchedAt: string;
+  endedAt: string;
+};
+
 export type BlockedUser = {
   userId: string;
   firstName: string;

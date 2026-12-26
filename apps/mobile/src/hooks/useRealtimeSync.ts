@@ -68,6 +68,7 @@ export function useRealtimeSync(currentUserId: string | null, onMatch: (match: M
         case "match.removed":
           void queryClient.invalidateQueries({ queryKey: keys.conversations });
           void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+          void queryClient.invalidateQueries({ queryKey: keys.endedMatches });
           break;
         case "notification.new":
           void queryClient.invalidateQueries({ queryKey: keys.notifications });

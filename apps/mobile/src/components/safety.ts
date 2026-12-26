@@ -13,6 +13,31 @@ function refreshAfterSafetyAction(userId: string) {
   void queryClient.invalidateQueries({ queryKey: keys.conversations });
   void queryClient.invalidateQueries({ queryKey: keys.likes });
   void queryClient.invalidateQueries({ queryKey: keys.blocks });
+  void queryClient.invalidateQueries({ queryKey: keys.endedMatches });
+}
+
+/** Asks why, then reports and blocks a member. Resolves to true when the report was sent. */
+export async function reportMember(target: Pick<Target, "userId">): Promise<boolean> {
+  const reason = await openDialog(
+    "Pourquoi signalez-vous ce profil ?",
+    "Votre signalement est confidentiel. La personne sera aussi bloquée. Un modérateur pourra lire vos échanges avec elle.",
+    [
+      ...(Object.keys(reportReasonLabels) as ReportReason[]).map((r) => ({ label: reportReasonLabels[r], value: r })),
+      { label: "Annuler", value: "cancel", variant: "ghost" as const }
+    ]
+  );
+  if (!reason || reason === "cancel") {
+    return false;
+  }
+  try {
+    await safetyApi.report(target.userId, reason as ReportReason, "");
+  } catch (e) {
+    showToast(errorMessage(e), "error");
+    return false;
+  }
+  showToast("Merci, votre signalement a été envoyé.", "success");
+  refreshAfterSafetyAction(target.userId);
+  return true;
 }
 
 /**
@@ -55,21 +80,7 @@ export async function openSafetyMenu(target: Target): Promise<boolean> {
       return true;
     }
     if (choice === "report") {
-      const reason = await openDialog(
-        "Pourquoi signalez-vous ce profil ?",
-        "Votre signalement est confidentiel. La personne sera aussi bloquée.",
-        [
-          ...(Object.keys(reportReasonLabels) as ReportReason[]).map((r) => ({ label: reportReasonLabels[r], value: r })),
-          { label: "Annuler", value: "cancel", variant: "ghost" as const }
-        ]
-      );
-      if (!reason || reason === "cancel") {
-        return false;
-      }
-      await safetyApi.report(target.userId, reason as ReportReason, "");
-      showToast("Merci, votre signalement a été envoyé.", "success");
-      refreshAfterSafetyAction(target.userId);
-      return true;
+      return await reportMember(target);
     }
   } catch (e) {
     showToast(errorMessage(e), "error");

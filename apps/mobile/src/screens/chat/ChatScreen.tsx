@@ -2,13 +2,23 @@ import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  AppState,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ApiError, errorMessage } from "../../api/client";
 import { chatApi } from "../../api/endpoints";
 import type { Message } from "../../api/types";
 import { openSafetyMenu } from "../../components/safety";
-import { setActiveConversation } from "../../hooks/activeConversation";
+import { isAppVisible, setActiveConversation } from "../../hooks/activeConversation";
 import { keys } from "../../hooks/queryClient";
 import { clearUnread, insertMessage, removeMessage, useConversation, useMessages } from "../../hooks/queries";
 import { useAuth } from "../../hooks/useAuth";
@@ -36,8 +46,10 @@ export default function ChatScreen({ navigation, route }: Props) {
   const peer = conversation.data?.peer;
   const newestIncoming = list.find((m) => m.senderId !== me?.id)?.id;
 
-  // Mark as read on focus and whenever a new incoming message is displayed.
+  // Mark as read on focus, whenever a new incoming message is displayed, and
+  // when the app comes back: a message received in the background is not read.
   const markRead = useCallback(() => {
+    if (!isAppVisible()) return;
     client.setQueryData(keys.conversations, (data: Parameters<typeof clearUnread>[0]) => clearUnread(data, conversationId));
     chatApi.markRead(conversationId).catch(() => undefined);
   }, [client, conversationId]);
@@ -46,7 +58,13 @@ export default function ChatScreen({ navigation, route }: Props) {
     useCallback(() => {
       setActiveConversation(conversationId);
       markRead();
-      return () => setActiveConversation(null);
+      const appState = AppState.addEventListener("change", (state) => {
+        if (state === "active") markRead();
+      });
+      return () => {
+        appState.remove();
+        setActiveConversation(null);
+      };
     }, [conversationId, markRead])
   );
 

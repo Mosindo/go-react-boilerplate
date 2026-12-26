@@ -30,5 +30,6 @@ export const keys = {
   notifications: ["notifications"] as const,
   unread: ["notifications", "unread"] as const,
   blocks: ["blocks"] as const,
+  endedMatches: ["endedMatches"] as const,
   publicProfile: (userId: string) => ["publicProfile", userId] as const
 };

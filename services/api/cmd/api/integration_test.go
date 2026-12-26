@@ -1264,3 +1264,97 @@ func TestSignOutClosesOnlyItsOwnRealtimeConnection(t *testing.T) {
 	}
 	e.expect(e.do("POST", "/auth/logout", "", map[string]string{"refreshToken": phone.Refresh}), 204, "logout is idempotent")
 }
+
+func TestBannedEmailCannotSignUpAgain(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	reporter, banned, _ := e.matchPair()
+	leaver := e.register("leaver")
+	e.expect(e.do("POST", "/reports", reporter.Access, map[string]string{"userId": banned.ID, "reason": "scam"}), 201, "report")
+	var reportID string
+	if err := e.pool.QueryRow(ctx, `SELECT id FROM reports WHERE reported_id = $1`, banned.ID).Scan(&reportID); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := auth.NewPGRepository(e.pool)
+	if _, err := repo.BanUser(ctx, banned.ID); err != nil {
+		t.Fatal(err)
+	}
+	signUp := func(email string) resp {
+		return e.do("POST", "/auth/register", "", map[string]string{"email": email, "password": "Password123"})
+	}
+	e.expect(e.do("GET", "/me", banned.Access, nil), 401, "banned session")
+	e.expect(signUp(strings.ToUpper(banned.Email)), 403, "banned email, other case")
+	var status string
+	if err := e.pool.QueryRow(ctx, `SELECT status FROM reports WHERE id = $1`, reportID).Scan(&status); err != nil || status != "actioned" {
+		t.Fatalf("report should be actioned, got %q %v", status, err)
+	}
+
+	if found, err := repo.UnbanEmail(ctx, banned.Email); err != nil || !found {
+		t.Fatalf("unban: %v %v", found, err)
+	}
+	e.expect(signUp(banned.Email), 201, "sign-up after unban")
+
+	// Leaving by choice is not a ban.
+	e.expect(e.do("DELETE", "/me", leaver.Access, map[string]string{"password": "Password123"}), 204, "delete own account")
+	e.expect(signUp(leaver.Email), 201, "sign-up after leaving")
+}
+
+func TestEndedMatchCanStillBeReported(t *testing.T) {
+	e := setup(t)
+	victim, harasser, conv := e.matchPair()
+	stranger := e.register("stranger")
+	type ended struct {
+		Matches []struct {
+			MatchID   string `json:"matchId"`
+			UserID    string `json:"userId"`
+			FirstName string `json:"firstName"`
+		} `json:"matches"`
+	}
+	list := func(u user) ended {
+		r := e.do("GET", "/matches/ended", u.Access, nil)
+		e.expect(r, 200, "ended matches")
+		var body ended
+		r.json(t, &body)
+		return body
+	}
+	if got := list(victim); len(got.Matches) != 0 {
+		t.Fatalf("an active match is not an ended one: %+v", got)
+	}
+
+	for _, m := range []struct {
+		from user
+		body string
+	}{{victim, "hello"}, {harasser, "something awful"}} {
+		e.expect(e.do("POST", "/conversations/"+conv+"/messages", m.from.Access, map[string]string{"body": m.body}), 201, "send")
+	}
+	var matchID string
+	if err := e.pool.QueryRow(context.Background(), `SELECT match_id FROM conversations WHERE id = $1`, conv).Scan(&matchID); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(e.do("DELETE", "/matches/"+matchID, harasser.Access, nil), 204, "harasser unmatches")
+
+	got := list(victim)
+	if len(got.Matches) != 1 || got.Matches[0].UserID != harasser.ID || got.Matches[0].FirstName != "Ben" {
+		t.Fatalf("victim should see the ended match: %+v", got)
+	}
+	if other := list(stranger); len(other.Matches) != 0 {
+		t.Fatalf("a stranger must not see it: %+v", other)
+	}
+	e.expect(e.do("POST", "/reports", victim.Access, map[string]string{"userId": harasser.ID, "reason": "harassment"}), 201, "report")
+	if got := list(victim); len(got.Matches) != 0 {
+		t.Fatalf("a reported person leaves the list: %+v", got)
+	}
+
+	var reportID string
+	if err := e.pool.QueryRow(context.Background(), `SELECT id FROM reports WHERE reporter_id = $1`, victim.ID).Scan(&reportID); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := safety.NewPGRepository(e.pool).ReportedMessages(context.Background(), reportID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 || messages[0].FromReported || !messages[1].FromReported || messages[1].Body != "something awful" {
+		t.Fatalf("moderators should read the exchange in order: %+v", messages)
+	}
+}

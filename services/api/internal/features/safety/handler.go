@@ -45,6 +45,16 @@ func (h *Handler) ListBlocks(c *gin.Context) {
 	c.JSON(http.StatusOK, BlocksResponse{Blocks: blocks})
 }
 
+func (h *Handler) ListEndedMatches(c *gin.Context) {
+	matches, err := h.service.ListEndedMatches(c.Request.Context(), httpx.UserID(c))
+	if err != nil {
+		httpx.Fail(c, "safety.list_ended_matches", err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, EndedMatchesResponse{Matches: matches})
+}
+
 func (h *Handler) Report(c *gin.Context) {
 	var req ReportRequest
 	if !httpx.BindJSON(c, &req) {

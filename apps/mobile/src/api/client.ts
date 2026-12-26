@@ -142,6 +142,7 @@ const localizedMessages: Record<string, string> = {
   rate_limited: "Doucement ! Trop de requêtes, réessayez dans un instant.",
   invalid_credentials: "Email ou mot de passe incorrect.",
   email_taken: "Un compte existe déjà avec cet email.",
+  email_banned: "Cette adresse email ne peut plus être utilisée sur Meetsme.",
   invalid_email: "Adresse email invalide.",
   weak_password: "Le mot de passe doit contenir 8 à 72 caractères, dont au moins une lettre et un chiffre.",
   invalid_reset_code: "Code invalide ou expiré.",

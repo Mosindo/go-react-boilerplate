@@ -1,9 +1,12 @@
 // Command moderate is a minimal moderation tool for operators.
 //
 //	go run ./cmd/moderate reports [-status open] [-limit 50]
+//	go run ./cmd/moderate messages <reportId>   # latest messages between the two people of a report
 //	go run ./cmd/moderate resolve <reportId> <reviewed|actioned|dismissed>
 //	go run ./cmd/moderate restore <userId>      # make a hidden profile visible again, dismiss its open reports
-//	go run ./cmd/moderate delete-user <userId>  # delete an account and its photos
+//	go run ./cmd/moderate ban <userId>          # delete the account and refuse its email from now on
+//	go run ./cmd/moderate unban <email>
+//	go run ./cmd/moderate delete-user <userId>  # delete an account and its photos, without banning
 //
 // Profiles reported by 3 distinct members are hidden automatically; use
 // "restore" after review if the reports were unfounded.
@@ -52,19 +55,25 @@ func main() {
 		limit := fs.Int("limit", 50, "maximum rows")
 		_ = fs.Parse(args)
 		err = listReports(ctx, pool, *status, *limit)
+	case "messages":
+		requireArgs(args, 1)
+		err = listMessages(ctx, pool, id(args[0]))
 	case "resolve":
 		requireArgs(args, 2)
 		err = resolve(ctx, pool, args[0], args[1])
 	case "restore":
 		requireArgs(args, 1)
 		err = safety.NewPGRepository(pool).Restore(ctx, id(args[0]))
-	case "delete-user":
+	case "unban":
+		requireArgs(args, 1)
+		err = unban(ctx, pool, args[0])
+	case "ban", "delete-user":
 		requireArgs(args, 1)
 		store, serr := storage.NewLocal(cfg.UploadDir)
 		if serr != nil {
 			log.Fatal(serr)
 		}
-		err = deleteUser(ctx, pool, store, id(args[0]))
+		err = deleteUser(ctx, pool, store, id(args[0]), os.Args[1] == "ban")
 	default:
 		usage()
 	}
@@ -74,7 +83,7 @@ func main() {
 }
 
 func usage() {
-	log.Fatal("usage: moderate reports [-status open] [-limit 50] | resolve <reportId> <reviewed|actioned|dismissed> | restore <userId> | delete-user <userId>")
+	log.Fatal("usage: moderate reports [-status open] [-limit 50] | messages <reportId> | resolve <reportId> <reviewed|actioned|dismissed> | restore <userId> | ban <userId> | unban <email> | delete-user <userId>")
 }
 
 func requireArgs(args []string, n int) {
@@ -130,6 +139,40 @@ func listReports(ctx context.Context, pool *pgxpool.Pool, status string, limit i
 	return w.Flush()
 }
 
+func listMessages(ctx context.Context, pool *pgxpool.Pool, reportID string) error {
+	messages, err := safety.NewPGRepository(pool).ReportedMessages(ctx, reportID, 200)
+	if err != nil {
+		return err
+	}
+	if len(messages) == 0 {
+		log.Print("no messages between these two people (or one of the accounts was deleted)")
+	}
+	for _, m := range messages {
+		author := "reporter"
+		if m.FromReported {
+			author = "REPORTED"
+		}
+		fmt.Printf("%s  %s  %q\n", m.CreatedAt.Format(time.RFC3339), author, m.Body)
+	}
+	return nil
+}
+
+func unban(ctx context.Context, pool *pgxpool.Pool, rawEmail string) error {
+	email, err := auth.NormalizeEmail(rawEmail)
+	if err != nil {
+		return err
+	}
+	found, err := auth.NewPGRepository(pool).UnbanEmail(ctx, email)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("this email is not banned")
+	}
+	log.Print("ok (email can sign up again)")
+	return nil
+}
+
 func resolve(ctx context.Context, pool *pgxpool.Pool, reportID, status string) error {
 	switch status {
 	case "reviewed", "actioned", "dismissed":
@@ -151,8 +194,12 @@ func exec(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) erro
 	return nil
 }
 
-func deleteUser(ctx context.Context, pool *pgxpool.Pool, store storage.Storage, userID string) error {
-	deleted, err := auth.NewPGRepository(pool).DeleteUser(ctx, userID)
+func deleteUser(ctx context.Context, pool *pgxpool.Pool, store storage.Storage, userID string, ban bool) error {
+	remove := auth.NewPGRepository(pool).DeleteUser
+	if ban {
+		remove = auth.NewPGRepository(pool).BanUser
+	}
+	deleted, err := remove(ctx, userID)
 	if err != nil {
 		return err
 	}

@@ -70,6 +70,13 @@ func (s *Service) ListBlocks(ctx context.Context, userID string) ([]BlockedUser,
 	return out, nil
 }
 
+// ListEndedMatches lists recent former matches. Without it, someone could
+// harass a member and then unmatch to become impossible to report. It does not
+// tell who ended the match nor how.
+func (s *Service) ListEndedMatches(ctx context.Context, userID string) ([]EndedMatch, error) {
+	return s.repo.ListEndedMatches(ctx, userID)
+}
+
 // Report files a moderation report and blocks the reported user so the
 // reporter is immediately protected.
 func (s *Service) Report(ctx context.Context, userID, targetID, reason, details string) error {

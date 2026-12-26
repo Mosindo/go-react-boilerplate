@@ -4,6 +4,7 @@ import type {
   AuthResponse,
   BlockedUser,
   Conversation,
+  EndedMatch,
   Interest,
   LikedProfile,
   Me,
@@ -98,6 +99,7 @@ export const safetyApi = {
   blocks: async () => (await api<{ blocks: BlockedUser[] }>("/blocks")).blocks,
   block: (userId: string) => api<void>("/blocks", { method: "POST", body: { userId } }),
   unblock: (userId: string) => api<void>(`/blocks/${userId}`, { method: "DELETE" }),
+  endedMatches: async () => (await api<{ matches: EndedMatch[] }>("/matches/ended")).matches,
   report: (userId: string, reason: ReportReason, details: string) =>
     api<void>("/reports", { method: "POST", body: { userId, reason, details } })
 };

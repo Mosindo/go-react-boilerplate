@@ -19,6 +19,7 @@ type Repository interface {
 	Block(ctx context.Context, blockerID, blockedID string) (endedMatchID *string, err error)
 	Unblock(ctx context.Context, blockerID, blockedID string) error
 	ListBlocks(ctx context.Context, blockerID string) ([]blockedRow, error)
+	ListEndedMatches(ctx context.Context, userID string) ([]EndedMatch, error)
 	Report(ctx context.Context, reporterID, reportedID, reason, details string) (endedMatchID *string, err error)
 }
 
@@ -105,6 +106,57 @@ func (r *PGRepository) ListBlocks(ctx context.Context, blockerID string) ([]bloc
 		var b blockedRow
 		err := row.Scan(&b.UserID, &b.FirstName, &b.BlockedAt, &b.PhotoID)
 		return b, err
+	})
+}
+
+// ListEndedMatches returns the matches that ended in the last 30 days with
+// people the user has not blocked (blocking includes reporting).
+func (r *PGRepository) ListEndedMatches(ctx context.Context, userID string) ([]EndedMatch, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT m.id, p.user_id, p.first_name, m.created_at, m.unmatched_at
+		FROM matches m
+		JOIN profiles p ON p.user_id = CASE WHEN m.user_a_id = $1 THEN m.user_b_id ELSE m.user_a_id END
+		WHERE (m.user_a_id = $1 OR m.user_b_id = $1)
+		  AND m.unmatched_at > NOW() - INTERVAL '30 days'
+		  AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id = $1 AND b.blocked_id = p.user_id)
+		ORDER BY m.unmatched_at DESC, m.id
+		LIMIT 100
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (EndedMatch, error) {
+		var m EndedMatch
+		err := row.Scan(&m.MatchID, &m.UserID, &m.FirstName, &m.MatchedAt, &m.EndedAt)
+		return m, err
+	})
+}
+
+// ReportedMessages returns the latest messages exchanged between the two
+// people of a report, oldest first. Used by cmd/moderate; nothing else gives
+// access to a conversation one does not belong to.
+func (r *PGRepository) ReportedMessages(ctx context.Context, reportID string, limit int) ([]ReportedMessage, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT from_reported, body, created_at FROM (
+			SELECT msg.id, msg.sender_id = r.reported_id AS from_reported, msg.body, msg.created_at
+			FROM reports r
+			JOIN matches m ON m.user_a_id = LEAST(r.reporter_id, r.reported_id)
+			              AND m.user_b_id = GREATEST(r.reporter_id, r.reported_id)
+			JOIN conversations c ON c.match_id = m.id
+			JOIN messages msg ON msg.conversation_id = c.id
+			WHERE r.id = $1 AND r.reporter_id IS NOT NULL AND r.reported_id IS NOT NULL
+			ORDER BY msg.created_at DESC, msg.id DESC
+			LIMIT $2
+		) latest
+		ORDER BY created_at, id
+	`, reportID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReportedMessage, error) {
+		var m ReportedMessage
+		err := row.Scan(&m.FromReported, &m.Body, &m.CreatedAt)
+		return m, err
 	})
 }
 

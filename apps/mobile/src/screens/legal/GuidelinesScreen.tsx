@@ -19,7 +19,9 @@ const sections: { title: string; items: string[] }[] = [
     items: [
       "Un signalement bloque immédiatement la personne pour vous.",
       "Un profil signalé par plusieurs membres est retiré de la découverte le temps d'une vérification.",
-      "Un modérateur peut supprimer un compte qui enfreint ces règles."
+      "Un modérateur peut lire les messages échangés entre l'auteur du signalement et la personne signalée.",
+      "Il peut supprimer un compte qui enfreint ces règles et refuser que son email soit réutilisé.",
+      "Annuler un match n'empêche pas d'être signalé : les matchs terminés restent accessibles 30 jours dans « Moi », « Anciens matchs »."
     ]
   },
   {
@@ -29,7 +31,8 @@ const sections: { title: string; items: string[] }[] = [
       "Votre genre et les personnes que vous souhaitez rencontrer servent à vous proposer des profils compatibles.",
       "Votre position est facultative, arrondie à environ 1 km, et supprimable à tout moment. Les autres voient au plus une distance approximative.",
       "Les métadonnées de vos photos, dont le lieu de prise de vue, sont effacées à l'envoi.",
-      "Supprimer votre compte efface votre profil, vos photos, vos likes, vos matchs et vos messages. Les signalements sont conservés sans votre identité."
+      "Supprimer votre compte efface votre profil, vos photos, vos likes, vos matchs et vos messages. Les signalements sont conservés sans votre identité.",
+      "Si un compte est banni, seule une empreinte de son email est conservée."
     ]
   },
   {
