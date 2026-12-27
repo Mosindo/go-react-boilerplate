@@ -50,6 +50,19 @@ func (h *Handler) Swipe(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+func (h *Handler) UndoSwipe(c *gin.Context) {
+	targetID, err := httpx.UUIDParam(c, "userId")
+	if err != nil {
+		httpx.Fail(c, "discovery.undo", err)
+		return
+	}
+	if err := h.service.UndoSwipe(c.Request.Context(), httpx.UserID(c), targetID); err != nil {
+		httpx.Fail(c, "discovery.undo", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func (h *Handler) Likes(c *gin.Context) {
 	limit, err := httpx.Limit(c.Query("limit"), defaultLikes, maxLikes)
 	if err != nil {

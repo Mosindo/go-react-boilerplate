@@ -226,6 +226,19 @@ async function main() {
     await ana.getByTestId("discover-card").waitFor();
     await ana.getByLabel(/^Leo, \d+ ans$/).waitFor();
     await shot(ana, "ana-04-discover");
+
+    step("Ana passes by mistake, then likes by mistake: both are undone");
+    await ana.getByTestId("discover-pass").click();
+    await ana.getByTestId("discover-empty").waitFor();
+    await shot(ana, "ana-05-undo");
+    await ana.getByTestId("discover-undo").click();
+    await ana.getByLabel(/^Leo, \d+ ans$/).waitFor();
+    await ana.getByTestId("discover-like").click();
+    await leo.getByTestId("tab-likes").click();
+    await leo.getByLabel(/^Ana, \d+ ans, vous a liké$/).waitFor();
+    await ana.getByTestId("discover-undo").click();
+    await ana.getByLabel(/^Leo, \d+ ans$/).waitFor();
+    await leo.getByLabel(/^Ana, \d+ ans, vous a liké$/).waitFor({ state: "detached" });
     await ana.getByTestId("discover-like").click();
 
     step("Leo sees the like in the Likes tab");

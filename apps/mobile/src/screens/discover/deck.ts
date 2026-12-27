@@ -7,9 +7,13 @@ export function mergeDeck(deck: PublicProfile[], incoming: PublicProfile[], answ
   return additions.length ? [...deck, ...additions] : deck;
 }
 
-/** Ids to send as `exclude` so the server skips profiles the client already holds. */
+/**
+ * Ids to send as `exclude` so the server skips profiles the client already
+ * holds. The server knows recorded answers by itself: when the list is too
+ * long, the oldest answers go first and the cards of the deck are kept.
+ */
 export function excludeIds(deck: PublicProfile[], answered: ReadonlySet<string>, max = 50): string[] {
-  const ids = [...deck.map((p) => p.userId), ...answered];
+  const ids = [...answered, ...deck.map((p) => p.userId)];
   return Array.from(new Set(ids)).slice(-max);
 }
 

@@ -21,15 +21,22 @@ var (
 	ErrTargetUnavailable = apperr.NotFound("profile_unavailable", "this profile is no longer available")
 	ErrAlreadySwiped     = apperr.Conflict("already_swiped", "you already answered this profile")
 	ErrSelfSwipe         = apperr.Validation("invalid_target", "you cannot swipe yourself")
+	ErrNothingToUndo     = apperr.NotFound("swipe_not_undoable", "this answer can no longer be undone")
+	ErrUndoMatched       = apperr.Conflict("already_matched", "you already matched with this person")
 	ErrMatchNotFound     = apperr.NotFound("match_not_found", "match not found")
 )
 
 // announceTimeout bounds the notifications sent after a recorded swipe.
 const announceTimeout = 10 * time.Second
 
-// Notifier creates in-app notifications.
+// undoWindow is how long an answer can be taken back. It covers slips; after
+// that, the other person may already have acted on the like.
+const undoWindow = 10 * time.Minute
+
+// Notifier creates and withdraws in-app notifications.
 type Notifier interface {
 	Notify(ctx context.Context, userID, kind, title, body string, data map[string]string)
+	Withdraw(ctx context.Context, userID, kind string)
 }
 
 type Service struct {
@@ -132,6 +139,37 @@ func (s *Service) Swipe(ctx context.Context, userID, targetID, action string) (S
 		return SwipeResponse{}, err
 	}
 	return SwipeResponse{Matched: true, Match: &mine}, nil
+}
+
+// UndoSwipe takes back a recent like or pass: the profile becomes available
+// again, and a withdrawn like leaves the other person's list.
+func (s *Service) UndoSwipe(ctx context.Context, userID, targetID string) error {
+	action, err := s.repo.UndoSwipe(ctx, userID, targetID, undoWindow)
+	switch {
+	case errors.Is(err, errRepoNotFound):
+		return ErrNothingToUndo
+	case errors.Is(err, errRepoMatched):
+		return ErrUndoMatched
+	case err != nil:
+		return err
+	}
+	if action != ActionLike {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTimeout)
+	defer cancel()
+	// Likes share one notification: drop it only when no like is left behind it.
+	remaining, err := s.repo.ReceivedLikes(ctx, targetID, nil, 1)
+	if err != nil {
+		log.Printf(`{"event":"like_withdraw_failed","error":%q}`, err.Error())
+		return nil
+	}
+	if len(remaining) == 0 {
+		s.notifier.Withdraw(ctx, targetID, notifications.TypeLikeReceived)
+	}
+	s.publisher.Publish(targetID, realtime.Event{Type: "like.removed", Data: map[string]string{}})
+	return nil
 }
 
 func (s *Service) Likes(ctx context.Context, userID string, cursor *httpx.Cursor, limit int) (LikesResponse, error) {

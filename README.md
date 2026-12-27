@@ -214,7 +214,7 @@ Ce qui est couvert :
   rate limiter, JWT (algorithme, expiration, claims), stockage (path traversal), curseurs, hub WebSocket.
 - **Intégration HTTP Go** (vraie base PostgreSQL) : santé, cycle d'authentification (refresh à usage unique, logout),
   récupération de compte, validation et confidentialité des profils, photos (limites, ordre, remplacement, URLs
-  signées), découverte → like → match → conversation → messages → lecture → notifications, **likes simultanés → un seul
+  signées), découverte → like (et son annulation) → match → conversation → messages → lecture → notifications, **likes simultanés → un seul
   match**, permissions du chat, blocage, signalement (masquage automatique), suppression de compte (données et
   fichiers), rate limiting, regroupement des notifications de likes.
 - **Jest** : validation (âge 18+, dates), formatage (distance approximative, dates), logique du deck de swipe, mises à
@@ -272,11 +272,11 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 | Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/password/forgot`, `POST /auth/password/reset`, `GET /me`, `DELETE /me` |
 | Profil | `GET /interests`, `GET/PUT /me/profile`, `PUT /me/preferences`, `PUT/DELETE /me/location`, `PUT /me/interests`, `PUT /me/settings`, `GET /profiles/:userId` |
 | Photos | `GET/POST /me/photos`, `PUT /me/photos/order`, `PUT/DELETE /me/photos/:photoId`, `GET /media/photos/:photoId?e=&s=` (URL signée) |
-| Matching | `GET /discover?limit=&exclude=`, `POST /swipes`, `GET /likes`, `DELETE /matches/:matchId` |
+| Matching | `GET /discover?limit=&exclude=`, `POST /swipes`, `DELETE /swipes/:userId` (annuler), `GET /likes`, `DELETE /matches/:matchId` |
 | Chat | `GET /conversations`, `GET/DELETE /conversations/:id`, `GET/POST /conversations/:id/messages`, `POST /conversations/:id/read` |
 | Sécurité | `GET/POST /blocks`, `DELETE /blocks/:userId`, `POST /reports`, `GET /matches/ended` |
 | Notifications | `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/:id/read`, `POST /notifications/read-all` |
-| Temps réel | `GET /ws` (WebSocket : envoyer `{"type":"auth","token":"…"}` puis recevoir `message.new`, `conversation.read`, `match.new`, `match.removed`, `notification.new`) |
+| Temps réel | `GET /ws` (WebSocket : envoyer `{"type":"auth","token":"…"}` puis recevoir `message.new`, `conversation.read`, `match.new`, `match.removed`, `like.removed`, `notification.new`) |
 
 ## Décisions techniques et produit
 
@@ -297,6 +297,9 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
   unmatch ou un blocage est définitif pour la découverte. Compatibilité **mutuelle** (genre recherché, tranche d'âge,
   distance la plus restrictive des deux). Classement : intérêts communs, activité récente, proximité, derrière une
   interface `Ranker` pour faire évoluer l'algorithme.
+- **Annuler une réponse** : gratuit, pour un like comme pour un « passer », pendant 10 minutes et tant qu'il n'y a pas eu
+  de match (bouton de retour en haut de « Découvrir »). Un like annulé disparaît chez l'autre personne, notification
+  comprise si elle n'a pas été lue. Limité à 30 annulations par heure pour éviter les notifications à répétition.
 - **Pause et modération** : un profil en pause ou en cours de vérification ne peut ni découvrir ni liker (codes
   `profile_paused` et `profile_under_review`) ; sinon l'autre personne serait notifiée d'un like qu'elle ne verrait
   jamais. Matchs et conversations restent accessibles.

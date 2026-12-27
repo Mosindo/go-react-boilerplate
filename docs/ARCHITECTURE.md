@@ -107,6 +107,11 @@ Après validation : notification « like » regroupée pour la cible, ou notific
 deux personnes. Le test d'intégration `TestConcurrentMutualLikesCreateOneMatch` vérifie qu'avec deux likes simultanés
 il y a exactement un match et une conversation.
 
+`DELETE /swipes/:userId` annule sa propre réponse sous le même verrou de paire : refus (409) si la paire a déjà matché,
+même si le match est terminé (sinon un unmatch pourrait être contourné), et 404 au-delà de 10 minutes. Pour un like, la
+notification non lue de la cible est supprimée s'il ne lui reste aucun autre like, et l'événement `like.removed`
+(sans identité) rafraîchit sa liste.
+
 ### 4.3 Chat temps réel
 
 - Accès : `Access()` vérifie en une requête que l'appelant est participant, que le match est actif et qu'aucun

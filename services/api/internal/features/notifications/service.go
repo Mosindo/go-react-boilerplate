@@ -72,3 +72,11 @@ func (s *Service) Notify(ctx context.Context, userID, kind, title, body string, 
 	}
 	s.publisher.Publish(userID, realtime.Event{Type: "notification.new", Data: n})
 }
+
+// Withdraw removes the unread notifications of a kind once what they announced
+// no longer exists. Like Notify, it never breaks the action that triggered it.
+func (s *Service) Withdraw(ctx context.Context, userID, kind string) {
+	if err := s.repo.DeleteUnread(ctx, userID, kind); err != nil {
+		log.Printf(`{"event":"notification_withdraw_failed","type":%q,"error":%q}`, kind, err.Error())
+	}
+}

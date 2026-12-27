@@ -18,6 +18,7 @@ type Repository interface {
 	MarkAllRead(ctx context.Context, userID string) error
 	Create(ctx context.Context, userID, kind, title, body string, data map[string]string) (Notification, error)
 	Collapse(ctx context.Context, userID, kind string) (Notification, bool, error)
+	DeleteUnread(ctx context.Context, userID, kind string) error
 }
 
 type PGRepository struct {
@@ -111,4 +112,12 @@ func (r *PGRepository) Collapse(ctx context.Context, userID, kind string) (Notif
 		return Notification{}, false, err
 	}
 	return n, true, nil
+}
+
+// DeleteUnread removes the unread notifications of a kind.
+func (r *PGRepository) DeleteUnread(ctx context.Context, userID, kind string) error {
+	_, err := r.db.Exec(ctx, `
+		DELETE FROM notifications WHERE user_id = $1 AND type = $2 AND is_read = FALSE
+	`, userID, kind)
+	return err
 }

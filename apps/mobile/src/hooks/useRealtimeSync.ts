@@ -70,6 +70,10 @@ export function useRealtimeSync(currentUserId: string | null, onMatch: (match: M
           void queryClient.invalidateQueries({ queryKey: ["conversation"] });
           void queryClient.invalidateQueries({ queryKey: keys.endedMatches });
           break;
+        case "like.removed":
+          void queryClient.invalidateQueries({ queryKey: keys.likes });
+          void queryClient.invalidateQueries({ queryKey: keys.notifications });
+          break;
         case "notification.new":
           void queryClient.invalidateQueries({ queryKey: keys.notifications });
           if (event.data.type === "like.received") {

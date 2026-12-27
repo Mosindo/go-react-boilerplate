@@ -70,6 +70,7 @@ export const discoveryApi = {
   feed: async (exclude: string[]) =>
     (await api<{ profiles: PublicProfile[] }>("/discover", { query: { limit: 10, exclude: exclude.slice(-50).join(",") } })).profiles,
   swipe: (targetUserId: string, action: SwipeAction) => api<SwipeResponse>("/swipes", { method: "POST", body: { targetUserId, action } }),
+  undoSwipe: (targetUserId: string) => api<void>(`/swipes/${targetUserId}`, { method: "DELETE" }),
   likes: async (cursor?: string | null): Promise<Page<LikedProfile>> => {
     const data = await api<{ profiles: LikedProfile[]; nextCursor: string | null }>("/likes", { query: { cursor } });
     return { items: data.profiles, nextCursor: data.nextCursor };

@@ -110,6 +110,8 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	locationLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(10, time.Hour), "location")
 	uploadLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(20, 10*time.Minute), "upload")
 	swipeLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(120, time.Minute), "swipe")
+	// Liking, undoing and liking again notifies the other person each time.
+	undoLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(30, time.Hour), "undo")
 	messageLimit := middleware.RateLimitByUser(middleware.NewRateLimiter(40, time.Minute), "message")
 
 	r.GET("/health", platformhandlers.NewHealthHandler(pool))
@@ -117,7 +119,7 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	auth.RegisterRoutes(r, auth.NewHandler(authService), requireUser, authLimit, refreshLimit, resetLimit)
 	profiles.RegisterRoutes(r, profiles.NewHandler(profilesService), requireUser, writeLimit, locationLimit)
 	photos.RegisterRoutes(r, photos.NewHandler(photosService), requireUser, uploadLimit, writeLimit)
-	discovery.RegisterRoutes(r, discovery.NewHandler(discoveryService), requireUser, swipeLimit)
+	discovery.RegisterRoutes(r, discovery.NewHandler(discoveryService), requireUser, swipeLimit, undoLimit)
 	chat.RegisterRoutes(r, chat.NewHandler(chatService), requireUser, messageLimit)
 	safety.RegisterRoutes(r, safety.NewHandler(safetyService), requireUser, writeLimit)
 	notifications.RegisterRoutes(r, notifications.NewHandler(notificationsService), requireUser)

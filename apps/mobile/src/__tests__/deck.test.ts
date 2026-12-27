@@ -35,8 +35,15 @@ describe("mergeDeck", () => {
 
 it("excludes held and answered profiles, capped and deduplicated", () => {
   const ids = excludeIds([profile("a"), profile("b")], new Set(["b", "c"]), 3);
-  expect(ids).toEqual(["a", "b", "c"]);
+  expect(ids).toEqual(["b", "c", "a"]);
   expect(excludeIds([], new Set(Array.from({ length: 80 }, (_, i) => `id${i}`))).length).toBe(50);
+});
+
+it("keeps excluding the deck after a long session", () => {
+  const answered = new Set(Array.from({ length: 80 }, (_, i) => `id${i}`));
+  const ids = excludeIds([profile("a"), profile("b")], answered);
+  expect(ids).toHaveLength(50);
+  expect(ids).toEqual(expect.arrayContaining(["a", "b", "id79"]));
 });
 
 describe("swipeDecision", () => {

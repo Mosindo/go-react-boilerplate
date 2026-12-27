@@ -17,6 +17,7 @@ var (
 	errRepoTargetInvalid = errors.New("discovery: target not available")
 	errRepoAlreadySwiped = errors.New("discovery: already swiped")
 	errRepoNotFound      = errors.New("discovery: not found")
+	errRepoMatched       = errors.New("discovery: pair already matched")
 )
 
 // compatibilitySQL expresses mutual compatibility between viewer `me`
@@ -77,6 +78,7 @@ type Repository interface {
 	ViewerStatus(ctx context.Context, userID string) (viewerStatus, error)
 	Candidates(ctx context.Context, userID string, exclude []string, limit int) ([]candidateRow, error)
 	Swipe(ctx context.Context, userID, targetID, action string) (swipeResult, error)
+	UndoSwipe(ctx context.Context, userID, targetID string, window time.Duration) (action string, err error)
 	ReceivedLikes(ctx context.Context, userID string, cursor *httpx.Cursor, limit int) ([]likeRow, error)
 	Unmatch(ctx context.Context, userID, matchID string) (otherUserID string, err error)
 }
@@ -228,6 +230,45 @@ func (r *PGRepository) Swipe(ctx context.Context, userID, targetID, action strin
 	}
 
 	return result, tx.Commit(ctx)
+}
+
+// UndoSwipe deletes the user's answer to a profile, provided it is younger than
+// window and never led to a match (even one that has ended since). It takes the
+// same pair lock as Swipe, so a like cannot be withdrawn while it is matching.
+func (r *PGRepository) UndoSwipe(ctx context.Context, userID, targetID string, window time.Duration) (string, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := db.LockUserPair(ctx, tx, userID, targetID); err != nil {
+		return "", err
+	}
+
+	a, b := orderedPair(userID, targetID)
+	var matched bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM matches WHERE user_a_id = $1 AND user_b_id = $2)
+	`, a, b).Scan(&matched); err != nil {
+		return "", err
+	}
+	if matched {
+		return "", errRepoMatched
+	}
+
+	var action string
+	err = tx.QueryRow(ctx, `
+		DELETE FROM swipes
+		WHERE swiper_id = $1 AND target_id = $2 AND created_at > NOW() - make_interval(secs => $3)
+		RETURNING action
+	`, userID, targetID, window.Seconds()).Scan(&action)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errRepoNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return action, tx.Commit(ctx)
 }
 
 // ReceivedLikes lists people who liked the user and are still waiting for an

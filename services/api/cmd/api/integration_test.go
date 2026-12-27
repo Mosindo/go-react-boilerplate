@@ -1358,3 +1358,83 @@ func TestEndedMatchCanStillBeReported(t *testing.T) {
 		t.Fatalf("moderators should read the exchange in order: %+v", messages)
 	}
 }
+
+func TestUndoSwipe(t *testing.T) {
+	e := setup(t)
+	ana, leo := e.register("undo_a"), e.register("undo_l")
+	e.onboard(ana, "Ana", "woman", []string{"man"}, nil)
+	e.onboard(leo, "Leo", "man", []string{"woman"}, nil)
+	undo := func(u user, target string) resp { return e.do("DELETE", "/swipes/"+target, u.Access, nil) }
+	traces := func(u user) (likes, unread int) {
+		t.Helper()
+		var l struct {
+			Profiles []card `json:"profiles"`
+		}
+		r := e.do("GET", "/likes", u.Access, nil)
+		e.expect(r, 200, "likes")
+		r.json(t, &l)
+		if err := e.pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'like.received' AND NOT is_read`, u.ID).Scan(&unread); err != nil {
+			t.Fatal(err)
+		}
+		return len(l.Profiles), unread
+	}
+
+	e.expect(e.do("DELETE", "/swipes/"+leo.ID, "", nil), 401, "undo without a token")
+	e.expect(undo(ana, "not-an-id"), 400, "undo with an invalid id")
+	e.expect(undo(ana, leo.ID), 404, "undo without an answer")
+
+	// A pass: the profile comes back and can be answered again.
+	e.swipe(ana, leo.ID, "pass")
+	if hasCard(e.feed(ana), leo.ID) {
+		t.Fatal("passed profile still in the deck")
+	}
+	e.expect(undo(leo, ana.ID), 404, "undo someone else's answer")
+	e.expect(undo(ana, leo.ID), 204, "undo pass")
+	if !hasCard(e.feed(ana), leo.ID) {
+		t.Fatal("undone profile did not come back")
+	}
+
+	// A like: it leaves no trace on the other side, and no longer matches.
+	events := e.listen(leo)
+	e.swipe(ana, leo.ID, "like")
+	if likes, unread := traces(leo); likes != 1 || unread != 1 {
+		t.Fatalf("like not received: %d likes, %d notifications", likes, unread)
+	}
+	e.expect(undo(ana, leo.ID), 204, "undo like")
+	events.waitFor(t, "like.removed")
+	if likes, unread := traces(leo); likes != 0 || unread != 0 {
+		t.Fatalf("withdrawn like still visible: %d likes, %d notifications", likes, unread)
+	}
+	if e.swipe(leo, ana.ID, "like").Matched {
+		t.Fatal("matched on a withdrawn like")
+	}
+
+	// Another person's like keeps the shared notification alive.
+	zoe := e.register("undo_z")
+	e.onboard(zoe, "Zoe", "woman", []string{"man"}, nil)
+	sam := e.register("undo_s")
+	e.onboard(sam, "Sam", "man", []string{"woman"}, nil)
+	e.swipe(ana, sam.ID, "like")
+	e.swipe(zoe, sam.ID, "like")
+	e.expect(undo(zoe, sam.ID), 204, "undo one like of two")
+	if likes, unread := traces(sam); likes != 1 || unread != 1 {
+		t.Fatalf("remaining like lost: %d likes, %d notifications", likes, unread)
+	}
+
+	// Too old.
+	if _, err := e.pool.Exec(context.Background(),
+		`UPDATE swipes SET created_at = NOW() - INTERVAL '11 minutes' WHERE swiper_id = $1 AND target_id = $2`, ana.ID, sam.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(undo(ana, sam.ID), 404, "undo an old answer")
+
+	// A match is ended by unmatching, never by undoing, even once it is over.
+	match := e.swipe(ana, leo.ID, "like")
+	if !match.Matched {
+		t.Fatal("expected a match")
+	}
+	e.expect(undo(ana, leo.ID), 409, "undo a matched like")
+	e.expect(e.do("DELETE", "/matches/"+match.Match.MatchID, leo.Access, nil), 204, "unmatch")
+	e.expect(undo(ana, leo.ID), 409, "undo after an unmatch")
+}

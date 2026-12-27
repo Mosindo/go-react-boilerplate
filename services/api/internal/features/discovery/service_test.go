@@ -27,6 +27,8 @@ func (f *fakeNotifier) Notify(ctx context.Context, _, _, _, _ string, _ map[stri
 	f.errs = append(f.errs, ctx.Err())
 }
 
+func (*fakeNotifier) Withdraw(context.Context, string, string) {}
+
 // The client may vanish right after its swipe was saved, which cancels the
 // request context. The other person must still be notified.
 func TestSwipeNotifiesWhenTheSwiperDisconnects(t *testing.T) {

@@ -33,6 +33,9 @@ export default function DiscoverScreen() {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const [exhausted, setExhausted] = useState(false);
+  /** The last recorded answer, as long as it can be taken back. */
+  const [undoable, setUndoable] = useState<PublicProfile | null>(null);
+  const [undoing, setUndoing] = useState(false);
   const answered = useRef(new Set<string>());
   const fetching = useRef(false);
   const generation = useRef(0);
@@ -78,8 +81,10 @@ export default function DiscoverScreen() {
     () =>
       onDeckEvent((event) => {
         if (event.type === "stale") {
+          setUndoable(null);
           void load(true);
         } else {
+          setUndoable((p) => (p?.userId === event.userId ? null : p));
           setDeck((d) => d.filter((p) => p.userId !== event.userId));
         }
       }),
@@ -111,12 +116,15 @@ export default function DiscoverScreen() {
 
   const commitSwipe = useCallback(async (profile: PublicProfile, action: SwipeAction) => {
     answered.current.add(profile.userId);
+    setUndoable(null);
     setDeck((d) => d.filter((p) => p.userId !== profile.userId));
     try {
       const result = await discoveryApi.swipe(profile.userId, action);
       if (result.matched && result.match) {
         showMatch(result.match);
         void queryClient.invalidateQueries({ queryKey: keys.conversations });
+      } else {
+        setUndoable(profile);
       }
       if (action === "like") {
         void queryClient.invalidateQueries({ queryKey: keys.likes });
@@ -132,6 +140,28 @@ export default function DiscoverScreen() {
       showToast(errorMessage(e, "Action non enregistrée, réessayez."), "error");
     }
   }, []);
+
+  const undo = useCallback(async () => {
+    if (!undoable || undoing || animating.current) return;
+    setUndoing(true);
+    try {
+      await discoveryApi.undoSwipe(undoable.userId);
+      answered.current.delete(undoable.userId);
+      // A deck requested before the undo would not contain this person.
+      generation.current += 1;
+      fetching.current = false;
+      setDeck((d) => [undoable, ...d.filter((p) => p.userId !== undoable.userId)]);
+      setExhausted(false);
+      setStatus("ready");
+      setUndoable(null);
+      void queryClient.invalidateQueries({ queryKey: keys.likes });
+    } catch (e) {
+      if (e instanceof ApiError && (e.code === "swipe_not_undoable" || e.code === "already_matched")) setUndoable(null);
+      showToast(errorMessage(e, "Annulation impossible, réessayez."), "error");
+    } finally {
+      setUndoing(false);
+    }
+  }, [undoable, undoing]);
 
   const swipeOut = useCallback(
     (action: SwipeAction, dy = 0) => {
@@ -294,13 +324,24 @@ export default function DiscoverScreen() {
         <Text variant="title" style={{ color: colors.primary }}>
           Meetsme
         </Text>
-        <IconButton
-          icon="notifications-outline"
-          label="Notifications"
-          badge={unread.data}
-          onPress={() => navigation.navigate("Notifications")}
-          testID="open-notifications"
-        />
+        <View style={styles.headerActions}>
+          {undoable ? (
+            <IconButton
+              icon="arrow-undo-outline"
+              label={`Revenir sur ma réponse à ${undoable.firstName}`}
+              disabled={undoing}
+              onPress={() => void undo()}
+              testID="discover-undo"
+            />
+          ) : null}
+          <IconButton
+            icon="notifications-outline"
+            label="Notifications"
+            badge={unread.data}
+            onPress={() => navigation.navigate("Notifications")}
+            testID="open-notifications"
+          />
+        </View>
       </View>
       {body}
     </Screen>
@@ -309,6 +350,7 @@ export default function DiscoverScreen() {
 
 const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 6 },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 4 },
   deck: { flex: 1, marginTop: 4 },
   empty: { flex: 1, paddingBottom: 24 },
   deckInner: { flex: 1, width: "100%", maxWidth: 520, alignSelf: "center" },

@@ -159,7 +159,7 @@ Integration tests to keep healthy (`services/api/cmd/api/integration_test.go`):
 - Auth (`/auth/*`, `/me`), password recovery, account deletion
 - Profiles and privacy (`/me/profile`, `/me/preferences`, `/me/location`, `/profiles/:userId`)
 - Photos (`/me/photos`, `/media/photos/:photoId`)
-- Matching (`/discover`, `/swipes`, `/likes`, `/matches/:matchId`), including concurrent mutual likes
+- Matching (`/discover`, `/swipes`, `/likes`, `/matches/:matchId`), including concurrent mutual likes and undo
 - Chat (`/conversations`, `/conversations/:id/messages`) and its permissions, realtime (`/ws`)
 - Safety (`/blocks`, `/reports`)
 - Notifications (`/notifications`)

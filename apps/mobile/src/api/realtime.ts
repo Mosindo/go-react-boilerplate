@@ -6,6 +6,7 @@ export type RealtimeEvent =
   | { type: "ready" }
   | { type: "message.new"; data: Message }
   | { type: "conversation.read"; data: { conversationId: string; userId: string; readAt: string } }
+  | { type: "like.removed" }
   | { type: "match.new"; data: MatchInfo }
   | { type: "match.removed"; data: { matchId: string } }
   | { type: "notification.new"; data: AppNotification };

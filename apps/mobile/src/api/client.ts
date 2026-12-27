@@ -162,6 +162,8 @@ const localizedMessages: Record<string, string> = {
   profile_paused: "Votre profil est en pause. Réactivez-le pour découvrir et liker des profils.",
   profile_under_review: "Votre profil est en cours de vérification : la découverte est suspendue pour le moment.",
   already_swiped: "Vous avez déjà répondu à ce profil.",
+  swipe_not_undoable: "Trop tard : cette réponse ne peut plus être annulée.",
+  already_matched: "C'est déjà un match avec cette personne.",
   conversation_not_found: "Cette conversation n'est plus disponible.",
   message_too_long: "Message limité à 2000 caractères.",
   empty_message: "Le message est vide.",

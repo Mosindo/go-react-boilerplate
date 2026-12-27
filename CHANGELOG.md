@@ -8,6 +8,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- Undo the last like or pass from the discovery screen (`DELETE /swipes/:userId`), free, within 10 minutes and as long as
+  there is no match. A withdrawn like also disappears for the other person.
 - "Anciens matchs" screen (`GET /matches/ended`): a match ended less than 30 days ago can still be reported. Unmatching
   used to make someone impossible to report.
 - `moderate messages <reportId>` shows the messages behind a report, `moderate ban <userId>` / `unban <email>` refuse or
@@ -42,6 +44,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- After about 50 answers in one session, the server was asked again for profiles already on screen.
 - Messages received while the app is in the background, or its browser tab hidden, are no longer marked as read.
 - Being offline, or a server restart, no longer signs people out at startup: the app offers to try again.
 - A session refreshed while signing out can no longer come back to life.
