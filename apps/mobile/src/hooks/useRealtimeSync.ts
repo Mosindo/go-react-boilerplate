@@ -28,6 +28,7 @@ export function useRealtimeSync(currentUserId: string | null, onMatch: (match: M
       setConnected(isConnected);
       if (isConnected && !wasConnected) {
         void queryClient.invalidateQueries({ queryKey: keys.conversations });
+        void queryClient.invalidateQueries({ queryKey: ["conversation"] });
         void queryClient.invalidateQueries({ queryKey: ["messages"] });
         void queryClient.invalidateQueries({ queryKey: keys.notifications });
         void queryClient.invalidateQueries({ queryKey: keys.likes });

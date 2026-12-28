@@ -334,16 +334,27 @@ func TestAuthLifecycle(t *testing.T) {
 	e.expect(e.do("GET", "/me", "", nil), 401, "missing token")
 	e.expect(e.do("GET", "/me", "forged.token.value", nil), 401, "forged token")
 
-	refreshed := e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": u.Refresh})
-	e.expect(refreshed, 200, "refresh")
-	var tokens struct {
+	type tokenPair struct {
 		AccessToken  string `json:"accessToken"`
 		RefreshToken string `json:"refreshToken"`
 	}
-	refreshed.json(t, &tokens)
-	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": u.Refresh}), 401, "refresh token reuse")
+	refresh := func(token, context string) tokenPair {
+		t.Helper()
+		r := e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": token})
+		e.expect(r, 200, context)
+		var pair tokenPair
+		r.json(t, &pair)
+		return pair
+	}
+	lost := refresh(u.Refresh, "refresh")
+	// The client never received that answer: it can only try the same token again.
+	received := refresh(u.Refresh, "refresh after a lost response")
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": lost.RefreshToken}), 401, "superseded refresh token")
+	tokens := refresh(received.RefreshToken, "refresh with the new token")
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": u.Refresh}), 401, "refresh token reuse once its successor was used")
 	e.expect(e.do("POST", "/auth/logout", "", map[string]string{"refreshToken": tokens.RefreshToken}), 204, "logout")
 	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": tokens.RefreshToken}), 401, "refresh after logout")
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": received.RefreshToken}), 401, "previous refresh token after logout")
 	e.expect(e.do("GET", "/me", tokens.AccessToken, nil), 401, "access token after logout")
 
 	// The other device signed in above is not affected.

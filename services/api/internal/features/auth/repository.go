@@ -143,18 +143,20 @@ func (r *PGRepository) CreateSession(ctx context.Context, userID, tokenHash, use
 	return session, err
 }
 
-// RotateSession swaps the refresh token hash atomically. A token can be used
-// once: a concurrent second use finds no row and fails.
+// RotateSession swaps the refresh token hash atomically. The token it replaces
+// stays valid until the new one is used: the client may never have received
+// the new one. Any older token is refused.
 func (r *PGRepository) RotateSession(ctx context.Context, currentHash, nextHash, userAgent, ipAddress string, expiresAt time.Time) (StoredSession, error) {
 	var session StoredSession
 	err := r.db.QueryRow(ctx, `
 		UPDATE sessions
 		SET token_hash = $2,
+		    previous_token_hash = $1,
 		    user_agent = COALESCE($3, user_agent),
 		    ip_address = COALESCE($4, ip_address),
 		    expires_at = $5,
 		    last_used_at = NOW()
-		WHERE token_hash = $1
+		WHERE (token_hash = $1 OR previous_token_hash = $1)
 		  AND revoked_at IS NULL
 		  AND expires_at > NOW()
 		RETURNING id, user_id, expires_at
@@ -169,10 +171,12 @@ func (r *PGRepository) RotateSession(ctx context.Context, currentHash, nextHash,
 	return session, nil
 }
 
+// RevokeSessionByTokenHash accepts the same tokens as RotateSession.
 func (r *PGRepository) RevokeSessionByTokenHash(ctx context.Context, tokenHash string) (StoredSession, error) {
 	var session StoredSession
 	err := r.db.QueryRow(ctx, `
-		UPDATE sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL
+		UPDATE sessions SET revoked_at = NOW()
+		WHERE (token_hash = $1 OR previous_token_hash = $1) AND revoked_at IS NULL
 		RETURNING id, user_id, expires_at
 	`, tokenHash).Scan(&session.ID, &session.UserID, &session.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {

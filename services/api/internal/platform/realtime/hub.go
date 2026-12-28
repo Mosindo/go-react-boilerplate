@@ -179,10 +179,15 @@ type authFrame struct {
 	Token string `json:"token"`
 }
 
+var pong, _ = json.Marshal(Event{Type: "pong"})
+
 // Handler upgrades the request and runs the connection. Protocol:
 //  1. client sends {"type":"auth","token":"<access token>"} within 10s;
 //  2. server replies {"type":"ready"} and then streams events;
-//  3. the connection is closed when the access token expires, the client
+//  3. client may send {"type":"ping"} at any time, answered by {"type":"pong"}:
+//     apps cannot see protocol-level pings, so this is how they detect a
+//     connection that died silently (e.g. switching from Wi-Fi to mobile data);
+//  4. the connection is closed when the access token expires, the client
 //     reconnects with a refreshed token.
 func (h *Hub) Handler() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
@@ -232,10 +237,20 @@ func (h *Hub) readLoop(conn *websocket.Conn, c *client) {
 	for {
 		// Clients do not send commands besides keep-alives; reading keeps
 		// control frames flowing and detects disconnects.
-		if _, _, err := conn.ReadMessage(); err != nil {
+		_, payload, err := conn.ReadMessage()
+		if err != nil {
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(pongTimeout))
+		var frame struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(payload, &frame) == nil && frame.Type == "ping" {
+			select {
+			case c.send <- pong:
+			default: // Other events are queued: they prove the connection is alive.
+			}
+		}
 	}
 }
 

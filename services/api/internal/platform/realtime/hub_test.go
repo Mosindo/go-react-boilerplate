@@ -56,6 +56,13 @@ func TestHubAuthAndPublish(t *testing.T) {
 		t.Fatalf("expected one connection")
 	}
 
+	if err := conn.WriteJSON(map[string]string{"type": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.ReadJSON(&evt); err != nil || evt.Type != "pong" {
+		t.Fatalf("expected pong, got %+v %v", evt, err)
+	}
+
 	hub.Disconnect("user-1")
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err := conn.ReadMessage(); err == nil {

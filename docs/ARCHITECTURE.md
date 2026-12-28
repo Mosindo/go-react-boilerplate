@@ -43,7 +43,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
 
 | Feature | Responsabilités |
 | --- | --- |
-| `auth` | Inscription, connexion (temps constant pour les emails inconnus), refresh token rotatif à usage unique, déconnexion, codes de récupération (8 chiffres, 15 min, 5 essais, haché), suppression de compte. |
+| `auth` | Inscription, connexion (temps constant pour les emails inconnus), refresh token rotatif, déconnexion, codes de récupération (8 chiffres, 15 min, 5 essais, haché), suppression de compte. |
 | `profiles` | Profil (prénom, date de naissance, genre, bio, métier, objectif, ville), préférences, centres d'intérêt, position approximative, réglages de confidentialité, vue publique d'un profil, enrichissement en lot (photos + intérêts) utilisé par les autres features. |
 | `photos` | Upload, remplacement, suppression (positions compactées), ordre (photo principale = position 0), service des fichiers via URL signée. |
 | `discovery` | Fil de découverte (candidats compatibles + classement), swipes, création des matchs, likes reçus, unmatch. |
@@ -59,7 +59,7 @@ données. Les signalements gardent une ligne avec références mises à `NULL`.
 | Table | Clé / contraintes notables | Index principaux |
 | --- | --- | --- |
 | `users` | email unique, normalisé (`CHECK email = lower(btrim(email))`) | `users_email_key` |
-| `sessions` | hash SHA-256 du refresh token unique, révocation, expiration | `(user_id, created_at)`, actives par expiration |
+| `sessions` | hash SHA-256 du refresh token (et du précédent) unique, révocation, expiration | `(user_id, created_at)`, actives par expiration |
 | `password_reset_codes` | hash du code, tentatives, expiration, usage | `(user_id, created_at)` |
 | `profiles` | PK `user_id` ; prénom 1–40, bio ≤ 500, genre ∈ {woman, man, nonbinary}, **majeur** (`CHECK birthdate <= today - 18 ans`), lat/lon ensemble ou nuls ; `is_visible` (pause choisie) distinct de `moderation_hidden_at` (retrait par la modération) | `(gender, birthdate) WHERE is_visible`, `(latitude, longitude)`, `last_active_at` |
 | `preferences` | genres recherchés ⊂ valeurs autorisées, 18 ≤ âge min ≤ âge max ≤ 99, distance 1–500 km | PK |
@@ -123,6 +123,8 @@ notification non lue de la cible est supprimée s'il ne lui reste aucun autre li
 - WebSocket `/ws` : le client envoie `{"type":"auth","token":…}` dans les 10 s, reçoit `ready`, puis les événements.
   Le serveur ferme la connexion à l'expiration du token (code 4001) ; le client rafraîchit le token et se reconnecte
   avec backoff exponentiel, puis invalide ses caches pour rattraper les événements manqués.
+- Après 25 s de silence, ou au retour au premier plan, le client envoie `{"type":"ping"}` et attend `pong` 10 s ; sans
+  réponse il abandonne la connexion et se reconnecte. Les pings WebSocket du serveur ne sont pas visibles des apps.
 - Le hub est local au processus : pour plusieurs instances, implémenter `realtime.Publisher` sur un bus partagé.
 
 ### 4.4 Photos
@@ -141,7 +143,7 @@ notification non lue de la cible est supprimée s'il ne lui reste aucun autre li
 
 | Sujet | Mesure |
 | --- | --- |
-| Authentification | bcrypt, politique de mot de passe (8–72 octets, lettre + chiffre), comparaison à temps constant pour les emails inconnus, access token HS256 de 15 min avec `exp` obligatoire et `typ=access`, session vérifiée en base à chaque requête (révocation immédiate), refresh token opaque (256 bits) stocké haché et tourné à chaque usage. |
+| Authentification | bcrypt, politique de mot de passe (8–72 octets, lettre + chiffre), comparaison à temps constant pour les emails inconnus, access token HS256 de 15 min avec `exp` obligatoire et `typ=access`, session vérifiée en base à chaque requête (révocation immédiate), refresh token opaque (256 bits) stocké haché et tourné à chaque usage (l'ancien n'est refusé qu'une fois le nouveau utilisé, pour survivre à une réponse perdue). |
 | Autorisation | Toutes les règles sont vérifiées côté serveur : propriété des photos/notifications, appartenance aux conversations, blocages, visibilité des profils, majorité, compatibilité des likes. |
 | Validation | Binding strict, normalisation (emails, espaces, caractères de contrôle), longueurs en runes, listes fermées, UUID, pagination bornée. |
 | Abus | Rate limiting par IP (auth, récupération, WebSocket) et par utilisateur (écritures, position, uploads, swipes, messages), corps JSON ≤ 1 Mo, proxies de confiance explicites. |

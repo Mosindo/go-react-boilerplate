@@ -124,7 +124,7 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Aucu
 - Les migrations SQL sont dans `services/api/internal/platform/db/migrations/` et embarquées dans le binaire.
 - Au démarrage, chaque fichier est appliqué **une seule fois**, dans l'ordre, dans une transaction, et enregistré dans
   `schema_migrations`. Un verrou consultatif PostgreSQL empêche deux instances de migrer en même temps.
-- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `005_xxx.sql` (ne jamais modifier une migration déjà appliquée).
+- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `006_xxx.sql` (ne jamais modifier une migration déjà appliquée).
 - Tables : `users`, `sessions`, `password_reset_codes`, `profiles`, `preferences`, `interests`, `user_interests`,
   `photos`, `swipes` (likes et passes), `matches`, `conversations`, `conversation_participants`, `messages`, `blocks`,
   `reports`, `notifications`, `banned_emails`. Contraintes, clés étrangères, unicités et index sont détaillés dans
@@ -212,13 +212,13 @@ Ce qui est couvert :
 - **Unitaires Go** : validation des profils et préférences, âge, mots de passe, emails, classement de la découverte,
   ordre des paires de match, traitement d'images (types refusés, EXIF/orientation, redimensionnement), URLs signées,
   rate limiter, JWT (algorithme, expiration, claims), stockage (path traversal), curseurs, hub WebSocket.
-- **Intégration HTTP Go** (vraie base PostgreSQL) : santé, cycle d'authentification (refresh à usage unique, logout),
+- **Intégration HTTP Go** (vraie base PostgreSQL) : santé, cycle d'authentification (rotation du refresh token, réponse perdue, logout),
   récupération de compte, validation et confidentialité des profils, photos (limites, ordre, remplacement, URLs
   signées), découverte → like (et son annulation) → match → conversation → messages → lecture → notifications, **likes simultanés → un seul
   match**, permissions du chat, blocage, signalement (masquage automatique), suppression de compte (données et
   fichiers), rate limiting, regroupement des notifications de likes.
 - **Jest** : validation (âge 18+, dates), formatage (distance approximative, dates), logique du deck de swipe, mises à
-  jour du cache du chat, lecture d'expiration JWT.
+  jour du cache du chat, connexion temps réel (reconnexion, connexion morte), lecture d'expiration JWT.
 - **E2E** : `e2e:api` (smoke API du parcours complet) et `e2e:web` (deux navigateurs : inscription → onboarding avec
   upload photo et localisation → découverte → like → match reçu en temps réel → chat dans les deux sens → accusé de
   lecture → notifications → suppression de compte depuis l'app → disparition de la conversation chez l'autre →
@@ -311,8 +311,8 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
   l'appareil. Servies via des URLs signées HMAC à durée limitée (cacheables), jamais listables.
 - **Chat** : une conversation par match ; accès refusé (404) si l'on n'est pas participant, si le match est terminé ou
   en cas de blocage. Temps réel par WebSocket authentifié par un premier message (pas de token dans l'URL), resynchro
-  automatique à la reconnexion. « Supprimer la conversation » l'efface pour soi seulement (liste et historique) ;
-  si l'autre écrit à nouveau, seuls les nouveaux messages apparaissent.
+  automatique à la reconnexion. Un ping applicatif détecte les connexions mortes sans fermeture (passage du Wi-Fi à la
+  4G). « Supprimer la conversation » l'efface pour soi seulement (liste et historique) ; si l'autre écrit à nouveau, seuls les nouveaux messages apparaissent.
 - **Signalement** = blocage immédiat + rapport confidentiel ; masquage automatique à 3 signalements distincts. Un match
   terminé reste signalable 30 jours (« Moi » → « Anciens matchs ») : annuler le match ne protège pas un harceleur.
 - **Bannissement** : seule l'empreinte SHA-256 de l'email est conservée. L'email n'étant pas vérifié à l'inscription, une
@@ -323,7 +323,9 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
   des fichiers photos ; les signalements restent (anonymisés) pour l'historique de modération.
 - **Notifications** : in-app + temps réel (match, likes regroupés). Les notifications push natives ne sont pas
   activées (elles nécessitent un compte EAS/FCM/APNs) ; l'architecture `Notifier` permet de les ajouter.
-- **Session** : access token 15 min + refresh token rotatif à usage unique (30 jours), révoqués à la récupération de
+- **Session** : access token 15 min + refresh token rotatif (30 jours), révoqués à la récupération de
   mot de passe. Chaque requête vérifie que la session du jeton est toujours active : déconnexion, récupération et
   suppression de compte prennent effet immédiatement.
+  Le refresh token remplacé reste accepté jusqu'à la première utilisation de son successeur : sans cela, perdre la
+  réponse d'un renouvellement (coupure réseau, app tuée) déconnectait la personne.
   Une panne réseau ou serveur ne déconnecte jamais : seul un refus explicite du serveur met fin à la session.

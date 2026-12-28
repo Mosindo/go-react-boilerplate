@@ -44,6 +44,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- Losing the response of a session refresh (network cut, app killed) no longer signs the person out: the replaced
+  refresh token is accepted until its successor is used (migration 005).
+- Realtime connections that die silently, as when a phone goes from Wi-Fi to mobile data, are detected within 35 s and
+  replaced; messages used to stop arriving until the app was restarted. Reconnecting never opens two connections.
 - After about 50 answers in one session, the server was asked again for profiles already on screen.
 - Messages received while the app is in the background, or its browser tab hidden, are no longer marked as read.
 - Being offline, or a server restart, no longer signs people out at startup: the app offers to try again.
