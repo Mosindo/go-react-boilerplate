@@ -58,6 +58,12 @@ func UserID(c *gin.Context) string {
 	return c.GetString("userID")
 }
 
+// SessionID returns the session behind the access token, set by
+// middleware.RequireUser.
+func SessionID(c *gin.Context) string {
+	return c.GetString("sessionID")
+}
+
 // Limit parses a positive page size. Empty means fallback; values above max
 // are clamped; anything else invalid returns an error.
 func Limit(raw string, fallback, max int) (int, error) {

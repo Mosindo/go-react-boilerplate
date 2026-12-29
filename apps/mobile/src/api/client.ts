@@ -147,6 +147,7 @@ const localizedMessages: Record<string, string> = {
   weak_password: "Le mot de passe doit contenir 8 à 72 caractères, dont au moins une lettre et un chiffre.",
   invalid_reset_code: "Code invalide ou expiré.",
   wrong_password: "Mot de passe incorrect.",
+  same_password: "Le nouveau mot de passe doit être différent de l'actuel.",
   underage: "Meetsme est réservé aux personnes majeures (18 ans et plus).",
   invalid_birthdate: "Date de naissance invalide.",
   invalid_first_name: "Prénom invalide (lettres, espaces, tirets et apostrophes uniquement).",

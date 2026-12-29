@@ -404,6 +404,38 @@ func TestPasswordRecovery(t *testing.T) {
 	e.expect(e.do("POST", "/auth/login", "", map[string]string{"email": u.Email, "password": "NewPassword9"}), 200, "new password")
 }
 
+func TestChangePassword(t *testing.T) {
+	e := setup(t)
+	u := e.register("change")
+	login := e.do("POST", "/auth/login", "", map[string]string{"email": u.Email, "password": "Password123"})
+	e.expect(login, 200, "second device")
+	var other struct {
+		AccessToken  string `json:"accessToken"`
+		RefreshToken string `json:"refreshToken"`
+	}
+	login.json(t, &other)
+	e.expect(e.do("POST", "/auth/password/forgot", "", map[string]string{"email": u.Email}), 202, "forgot")
+	code := e.recoveryCode(u.Email)
+
+	change := func(token, current, next string) resp {
+		return e.do("PUT", "/me/password", token, map[string]string{"currentPassword": current, "newPassword": next})
+	}
+	e.expect(change("", "Password123", "NewPassword9"), 401, "anonymous")
+	e.expect(change(u.Access, "WrongPass1", "NewPassword9"), 403, "wrong current password")
+	e.expect(change(u.Access, "Password123", "short"), 400, "weak password")
+	e.expect(change(u.Access, "Password123", "Password123"), 400, "same password")
+	e.expect(e.do("GET", "/me", other.AccessToken, nil), 200, "refused changes sign nobody out")
+
+	e.expect(change(u.Access, "Password123", "NewPassword9"), 204, "change")
+	e.expect(e.do("GET", "/me", u.Access, nil), 200, "this device stays signed in")
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": u.Refresh}), 200, "this device can refresh")
+	e.expect(e.do("GET", "/me", other.AccessToken, nil), 401, "other device signed out")
+	e.expect(e.do("POST", "/auth/refresh", "", map[string]string{"refreshToken": other.RefreshToken}), 401, "other device cannot refresh")
+	e.expect(e.do("POST", "/auth/password/reset", "", map[string]string{"email": u.Email, "code": code, "password": "OtherPass9"}), 400, "pending recovery code is void")
+	e.expect(e.do("POST", "/auth/login", "", map[string]string{"email": u.Email, "password": "Password123"}), 401, "old password")
+	e.expect(e.do("POST", "/auth/login", "", map[string]string{"email": u.Email, "password": "NewPassword9"}), 200, "new password")
+}
+
 func TestProfileValidationAndPrivacy(t *testing.T) {
 	e := setup(t)
 	u := e.register("profile")

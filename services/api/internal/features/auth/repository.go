@@ -60,6 +60,7 @@ type Repository interface {
 	ClaimResetAttempt(ctx context.Context, codeID string, maxAttempts int) (bool, error)
 	PurgeExpired(ctx context.Context) error
 	CompletePasswordReset(ctx context.Context, userID, codeID, passwordHash string) error
+	ChangePassword(ctx context.Context, userID, keepSessionID, currentHash, newHash string) error
 	DeleteUser(ctx context.Context, userID string) (DeletedAccount, error)
 }
 
@@ -296,6 +297,38 @@ func (r *PGRepository) CompletePasswordReset(ctx context.Context, userID, codeID
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ChangePassword replaces currentHash with newHash, revokes every other session
+// and burns pending recovery codes. It returns errRepoNotFound when the password
+// is no longer currentHash.
+func (r *PGRepository) ChangePassword(ctx context.Context, userID, keepSessionID, currentHash, newHash string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE users SET password_hash = $3, updated_at = NOW() WHERE id = $1 AND password_hash = $2
+	`, userID, currentHash, newHash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errRepoNotFound
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL
+	`, userID, keepSessionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE password_reset_codes SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL
+	`, userID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

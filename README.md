@@ -213,7 +213,7 @@ Ce qui est couvert :
   ordre des paires de match, traitement d'images (types refusés, EXIF/orientation, redimensionnement), URLs signées,
   rate limiter, JWT (algorithme, expiration, claims), stockage (path traversal), curseurs, hub WebSocket.
 - **Intégration HTTP Go** (vraie base PostgreSQL) : santé, cycle d'authentification (rotation du refresh token, réponse perdue, logout),
-  récupération de compte, validation et confidentialité des profils, photos (limites, ordre, remplacement, URLs
+  récupération de compte, changement de mot de passe, validation et confidentialité des profils, photos (limites, ordre, remplacement, URLs
   signées), découverte → like (et son annulation) → match → conversation → messages → lecture → notifications, **likes simultanés → un seul
   match**, permissions du chat, blocage, signalement (masquage automatique), suppression de compte (données et
   fichiers), rate limiting, regroupement des notifications de likes.
@@ -269,7 +269,7 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 | Domaine | Routes |
 | --- | --- |
 | Santé | `GET /health` |
-| Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/password/forgot`, `POST /auth/password/reset`, `GET /me`, `DELETE /me` |
+| Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/password/forgot`, `POST /auth/password/reset`, `GET /me`, `PUT /me/password`, `DELETE /me` |
 | Profil | `GET /interests`, `GET/PUT /me/profile`, `PUT /me/preferences`, `PUT/DELETE /me/location`, `PUT /me/interests`, `PUT /me/settings`, `GET /profiles/:userId` |
 | Photos | `GET/POST /me/photos`, `PUT /me/photos/order`, `PUT/DELETE /me/photos/:photoId`, `GET /media/photos/:photoId?e=&s=` (URL signée) |
 | Matching | `GET /discover?limit=&exclude=`, `POST /swipes`, `DELETE /swipes/:userId` (annuler), `GET /likes`, `DELETE /matches/:matchId` |
@@ -326,6 +326,7 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 - **Session** : access token 15 min + refresh token rotatif (30 jours), révoqués à la récupération de
   mot de passe. Chaque requête vérifie que la session du jeton est toujours active : déconnexion, récupération et
   suppression de compte prennent effet immédiatement.
+  Changer son mot de passe (« Moi ») garde l'appareil courant connecté et déconnecte tous les autres.
   Le refresh token remplacé reste accepté jusqu'à la première utilisation de son successeur : sans cela, perdre la
   réponse d'un renouvellement (coupure réseau, app tuée) déconnectait la personne.
   Une panne réseau ou serveur ne déconnecte jamais : seul un refus explicite du serveur met fin à la session.

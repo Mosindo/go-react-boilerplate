@@ -45,6 +45,7 @@ var (
 	ErrWeakPassword        = apperr.Validation("weak_password", "password must be 8 to 72 characters and contain a letter and a digit")
 	ErrInvalidResetCode    = apperr.Validation("invalid_reset_code", "the code is invalid or has expired")
 	ErrWrongPassword       = apperr.Forbidden("wrong_password", "password is incorrect")
+	ErrSamePassword        = apperr.Validation("same_password", "the new password must be different from the current one")
 )
 
 // dummyHash is compared against when an email is unknown so that login
@@ -56,6 +57,7 @@ type Realtime interface {
 	realtime.Publisher
 	Disconnect(userID string)
 	DisconnectSession(userID, sessionID string)
+	DisconnectOtherSessions(userID, keepSessionID string)
 }
 
 type Service struct {
@@ -277,6 +279,39 @@ func (s *Service) ResetPassword(ctx context.Context, email, code, newPassword st
 		return err
 	}
 	s.realtime.Disconnect(stored.User.ID)
+	return nil
+}
+
+// ChangePassword replaces the password after re-checking the current one. The
+// session making the change stays signed in; every other device is signed out.
+func (s *Service) ChangePassword(ctx context.Context, userID, sessionID, currentPassword, newPassword string) error {
+	if err := ValidatePassword(newPassword); err != nil {
+		return err
+	}
+	stored, err := s.repo.GetUserAuthByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, errRepoNotFound) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(stored.PasswordHash), []byte(currentPassword)); err != nil {
+		return ErrWrongPassword
+	}
+	if newPassword == currentPassword {
+		return ErrSamePassword
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.ChangePassword(ctx, userID, sessionID, stored.PasswordHash, string(hash)); err != nil {
+		if errors.Is(err, errRepoNotFound) {
+			return ErrWrongPassword // changed by another request meanwhile
+		}
+		return err
+	}
+	s.realtime.DisconnectOtherSessions(userID, sessionID)
 	return nil
 }
 

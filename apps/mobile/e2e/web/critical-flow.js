@@ -342,6 +342,24 @@ async function main() {
     await ana.getByText("Aucun match terminé récemment").waitFor({ timeout: 10000 });
     await ana.getByTestId("ended-matches-screen").getByTestId("topbar-back").click();
 
+    step("Ana changes her password and stays signed in");
+    const newPassword = `${PASSWORD}2`;
+    await ana.getByTestId("me-password").click();
+    await ana.getByTestId("password-current").fill("WrongPassword1");
+    await ana.getByTestId("password-new").fill(newPassword);
+    await ana.getByTestId("password-submit").click();
+    await ana.getByText("Mot de passe incorrect.").waitFor();
+    await ana.getByTestId("password-current").fill(PASSWORD);
+    await shot(ana, "ana-10-password");
+    await ana.getByTestId("password-submit").click();
+    await ana.getByTestId("change-password-screen").waitFor({ state: "detached" });
+    // Restore the shared password: the final cleanup signs in with it.
+    await ana.getByTestId("me-password").click();
+    await ana.getByTestId("password-current").fill(newPassword);
+    await ana.getByTestId("password-new").fill(PASSWORD);
+    await ana.getByTestId("password-submit").click();
+    await ana.getByTestId("change-password-screen").waitFor({ state: "detached" });
+
     step("Ana signs out");
     await ana.getByTestId("me-logout").click();
     await ana.getByTestId("dialog-ok").click();

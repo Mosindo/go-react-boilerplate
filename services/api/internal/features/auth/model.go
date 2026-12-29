@@ -40,6 +40,11 @@ type ResetPasswordRequest struct {
 	Password string `json:"password" binding:"required,max=128"`
 }
 
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword" binding:"required,max=128"`
+	NewPassword     string `json:"newPassword" binding:"required,max=128"`
+}
+
 type DeleteAccountRequest struct {
 	Password string `json:"password" binding:"required,max=128"`
 }

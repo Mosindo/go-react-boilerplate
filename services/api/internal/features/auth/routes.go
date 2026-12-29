@@ -14,5 +14,6 @@ func RegisterRoutes(r gin.IRouter, handler *Handler, requireUser, authLimit, ref
 	r.POST("/auth/password/forgot", resetLimit, handler.ForgotPassword)
 	r.POST("/auth/password/reset", resetLimit, handler.ResetPassword)
 	r.GET("/me", requireUser, handler.Me)
+	r.PUT("/me/password", requireUser, authLimit, handler.ChangePassword)
 	r.DELETE("/me", requireUser, authLimit, handler.DeleteAccount)
 }

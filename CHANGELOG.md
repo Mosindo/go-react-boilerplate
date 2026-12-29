@@ -8,6 +8,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- Change the password from the profile tab (`PUT /me/password`): the current password is asked again, this device stays
+  signed in, every other session and any pending recovery code are revoked. The emailed code used to be the only way.
 - Undo the last like or pass from the discovery screen (`DELETE /swipes/:userId`), free, within 10 minutes and as long as
   there is no match. A withdrawn like also disappears for the other person.
 - "Anciens matchs" screen (`GET /matches/ended`): a match ended less than 30 days ago can still be reported. Unmatching

@@ -91,6 +91,25 @@ func TestHubRejectsAuth(t *testing.T) {
 	}
 }
 
+func TestHubDisconnectOtherSessionsKeepsTheCurrentOne(t *testing.T) {
+	hub := NewHub(nil, nil)
+	current := &client{userID: "u", sessionID: "current", send: make(chan []byte, 1), done: make(chan struct{})}
+	other := &client{userID: "u", sessionID: "other", send: make(chan []byte, 1), done: make(chan struct{})}
+	hub.register(current)
+	hub.register(other)
+	hub.DisconnectOtherSessions("u", "current")
+	select {
+	case <-other.done:
+	default:
+		t.Fatal("the other session should be closed")
+	}
+	select {
+	case <-current.done:
+		t.Fatal("the current session must stay open")
+	default:
+	}
+}
+
 func TestHubDropsOldestConnectionBeyondLimit(t *testing.T) {
 	hub := NewHub(nil, nil)
 	clients := make([]*client, maxConnectionsPerUser+1)

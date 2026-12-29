@@ -113,6 +113,12 @@ export default function MeScreen() {
 
       <Card style={{ marginTop: spacing.md }}>
         <ListRow
+          icon="key-outline"
+          label="Changer mon mot de passe"
+          onPress={() => navigation.navigate("ChangePassword")}
+          testID="me-password"
+        />
+        <ListRow
           icon="log-out-outline"
           label="Se déconnecter"
           onPress={async () => {

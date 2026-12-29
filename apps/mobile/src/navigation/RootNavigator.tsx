@@ -20,6 +20,7 @@ import ProfileDetailScreen from "../screens/discover/ProfileDetailScreen";
 import GuidelinesScreen from "../screens/legal/GuidelinesScreen";
 import LikesScreen from "../screens/likes/LikesScreen";
 import BlockedUsersScreen from "../screens/me/BlockedUsersScreen";
+import ChangePasswordScreen from "../screens/me/ChangePasswordScreen";
 import DeleteAccountScreen from "../screens/me/DeleteAccountScreen";
 import EndedMatchesScreen from "../screens/me/EndedMatchesScreen";
 import EditProfileScreen from "../screens/me/EditProfileScreen";
@@ -106,6 +107,7 @@ function SignedInApp() {
         <MainStack.Screen name="Privacy" component={PrivacyScreen} />
         <MainStack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
         <MainStack.Screen name="EndedMatches" component={EndedMatchesScreen} />
+        <MainStack.Screen name="ChangePassword" component={ChangePasswordScreen} />
         <MainStack.Screen name="DeleteAccount" component={DeleteAccountScreen} />
         <MainStack.Screen name="Guidelines" component={GuidelinesScreen} />
       </MainStack.Navigator>

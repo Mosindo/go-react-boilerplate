@@ -133,6 +133,18 @@ func (h *Hub) DisconnectSession(userID, sessionID string) {
 	}
 }
 
+// DisconnectOtherSessions closes every connection of a user except those of
+// the given session (password change).
+func (h *Hub) DisconnectOtherSessions(userID, keepSessionID string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.clients[userID] {
+		if c.sessionID != keepSessionID {
+			c.close()
+		}
+	}
+}
+
 // ConnectionCount returns the number of live connections for a user.
 func (h *Hub) ConnectionCount(userID string) int {
 	h.mu.RLock()

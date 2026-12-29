@@ -32,6 +32,8 @@ export const authApi = {
   resetPassword: (email: string, code: string, password: string) =>
     api<void>("/auth/password/reset", { method: "POST", body: { email, code, password }, auth: false }),
   me: () => api<Me>("/me"),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    api<void>("/me/password", { method: "PUT", body: { currentPassword, newPassword } }),
   deleteAccount: (password: string) => api<void>("/me", { method: "DELETE", body: { password } })
 };
 

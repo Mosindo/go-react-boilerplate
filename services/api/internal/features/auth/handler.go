@@ -104,6 +104,18 @@ func (h *Handler) Me(c *gin.Context) {
 	c.JSON(http.StatusOK, meResponse(me))
 }
 
+func (h *Handler) ChangePassword(c *gin.Context) {
+	var req ChangePasswordRequest
+	if !httpx.BindJSON(c, &req) {
+		return
+	}
+	if err := h.service.ChangePassword(c.Request.Context(), httpx.UserID(c), httpx.SessionID(c), req.CurrentPassword, req.NewPassword); err != nil {
+		httpx.Fail(c, "auth.change_password", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func (h *Handler) DeleteAccount(c *gin.Context) {
 	var req DeleteAccountRequest
 	if !httpx.BindJSON(c, &req) {
