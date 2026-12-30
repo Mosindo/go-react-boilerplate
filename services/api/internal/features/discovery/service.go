@@ -122,7 +122,9 @@ func (s *Service) Swipe(ctx context.Context, userID, targetID, action string) (S
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTimeout)
 	defer cancel()
 
-	if action == ActionLike && !result.Matched {
+	// A like from someone the target already passed on never shows up in their
+	// list: announcing it would send them looking for nothing.
+	if action == ActionLike && !result.Matched && !result.Declined {
 		s.notifier.Notify(ctx, targetID, notifications.TypeLikeReceived,
 			"Quelqu'un vous a liké",
 			"Découvrez qui dans l'onglet Likes : c'est gratuit.",

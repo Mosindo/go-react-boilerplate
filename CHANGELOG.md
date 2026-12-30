@@ -46,6 +46,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- Someone who already passed on a person is no longer told "Quelqu'un vous a liké" when that person likes them: the
+  like never appears in their list.
 - Losing the response of a session refresh (network cut, app killed) no longer signs the person out: the replaced
   refresh token is accepted until its successor is used (migration 005).
 - Realtime connections that die silently, as when a phone goes from Wi-Fi to mobile data, are detected within 35 s and

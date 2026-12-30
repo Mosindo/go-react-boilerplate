@@ -1481,3 +1481,25 @@ func TestUndoSwipe(t *testing.T) {
 	e.expect(e.do("DELETE", "/matches/"+match.Match.MatchID, leo.Access, nil), 204, "unmatch")
 	e.expect(undo(ana, leo.ID), 409, "undo after an unmatch")
 }
+
+// Someone who already passed never sees the like in their list, so telling
+// them "someone liked you" would announce a like they cannot find.
+func TestLikeAfterAPassIsNotAnnounced(t *testing.T) {
+	e := setup(t)
+	ana, leo := e.register("ghost_a"), e.register("ghost_l")
+	e.onboard(ana, "Ana", "woman", []string{"man"}, nil)
+	e.onboard(leo, "Leo", "man", []string{"woman"}, nil)
+
+	e.swipe(ana, leo.ID, "pass")
+	if e.swipe(leo, ana.ID, "like").Matched {
+		t.Fatal("matched despite the pass")
+	}
+	var count int
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'like.received'`, ana.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("a like after a pass was announced %d time(s)", count)
+	}
+}

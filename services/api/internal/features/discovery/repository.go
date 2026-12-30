@@ -198,13 +198,15 @@ func (r *PGRepository) Swipe(ctx context.Context, userID, targetID, action strin
 
 	result := swipeResult{}
 	if action == ActionLike {
-		var reciprocal bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM swipes WHERE swiper_id = $1 AND target_id = $2 AND action = 'like')
-		`, targetID, userID).Scan(&reciprocal); err != nil {
+		var answer string // empty when the target has not answered yet
+		err := tx.QueryRow(ctx, `
+			SELECT action FROM swipes WHERE swiper_id = $1 AND target_id = $2
+		`, targetID, userID).Scan(&answer)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return swipeResult{}, err
 		}
-		if reciprocal {
+		result.Declined = answer == ActionPass
+		if answer == ActionLike {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO matches (user_a_id, user_b_id) VALUES ($1, $2)
 				ON CONFLICT (user_a_id, user_b_id) DO NOTHING

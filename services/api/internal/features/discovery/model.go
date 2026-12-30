@@ -57,7 +57,9 @@ type Candidate struct {
 }
 
 type swipeResult struct {
-	Matched        bool
+	Matched bool
+	// Declined: the target had already passed on the swiper.
+	Declined       bool
 	MatchID        string
 	ConversationID string
 }
