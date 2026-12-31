@@ -63,4 +63,5 @@ func main() {
 		log.Printf("graceful shutdown failed: %v", err)
 	}
 	application.auth.WaitForMails()
+	application.notifications.WaitForPushes()
 }

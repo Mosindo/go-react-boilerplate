@@ -5,6 +5,7 @@ import "time"
 const (
 	TypeMatchNew     = "match.new"
 	TypeLikeReceived = "like.received"
+	TypeMessageNew   = "message.new" // phone push only, never stored
 	defaultPageSize  = 20
 	maxPageSize      = 50
 )
@@ -18,6 +19,10 @@ type Notification struct {
 	IsRead    bool              `json:"isRead"`
 	CreatedAt time.Time         `json:"createdAt"`
 	ReadAt    *time.Time        `json:"readAt"`
+}
+
+type PushTokenRequest struct {
+	Token string `json:"token" binding:"required"`
 }
 
 type ListResponse struct {

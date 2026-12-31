@@ -8,6 +8,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- Phone push notifications for matches, likes and messages (`PUT /me/push-token`, migration 006), off until
+  `PUSH_ENABLED` and `EXPO_PUBLIC_EAS_PROJECT_ID` are set. With the app closed, nobody knew they had a match or a message.
+  Pushes carry no name and no message text, stop when the session ends, and open the right conversation.
 - Change the password from the profile tab (`PUT /me/password`): the current password is asked again, this device stays
   signed in, every other session and any pending recovery code are revoked. The emailed code used to be the only way.
 - Undo the last like or pass from the discovery screen (`DELETE /swipes/:userId`), free, within 10 minutes and as long as
@@ -46,6 +49,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Codex MCP configuration for Stripe (the app has no payments).
 
 ### Fixed
+- Opening a conversation from another one uses its own screen, so a draft cannot end up with the wrong person.
 - Someone who already passed on a person is no longer told "Quelqu'un vous a liké" when that person likes them: the
   like never appears in their list.
 - Losing the response of a session refresh (network cut, app killed) no longer signs the person out: the replaced

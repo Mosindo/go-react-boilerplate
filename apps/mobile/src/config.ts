@@ -30,3 +30,6 @@ export function absoluteUrl(path: string): string {
   }
   return `${API_BASE_URL}${path}`;
 }
+
+/** Expo project that delivers phone notifications. Without it, the app simply does not offer them. */
+export const EAS_PROJECT_ID = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim() ?? "";

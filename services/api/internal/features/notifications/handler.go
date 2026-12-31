@@ -63,3 +63,15 @@ func (h *Handler) MarkAllRead(c *gin.Context) {
 	}
 	c.Status(http.StatusNoContent)
 }
+
+func (h *Handler) RegisterPushToken(c *gin.Context) {
+	var req PushTokenRequest
+	if !httpx.BindJSON(c, &req) {
+		return
+	}
+	if err := h.service.RegisterPushToken(c.Request.Context(), httpx.SessionID(c), req.Token); err != nil {
+		httpx.Fail(c, "notifications.push_token", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}

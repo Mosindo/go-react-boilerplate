@@ -44,6 +44,18 @@ func TestLoadDefaultsAndEnvValidation(t *testing.T) {
 		t.Fatal("smtp should be disabled without host")
 	}
 
+	if cfg.Push.Enabled {
+		t.Fatal("pushes should be disabled by default")
+	}
+	t.Setenv("PUSH_ENABLED", "maybe")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid PUSH_ENABLED to be rejected")
+	}
+	t.Setenv("PUSH_ENABLED", "true")
+	if cfg, err := Load(); err != nil || !cfg.Push.Enabled {
+		t.Fatalf("expected pushes to be enabled: %v", err)
+	}
+
 	t.Setenv("APP_ENV", "staging-ish")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected invalid APP_ENV to be rejected")

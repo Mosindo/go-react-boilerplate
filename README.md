@@ -115,6 +115,9 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Aucu
 | `TRUSTED_PROXIES` | non | vide | IPs/CIDR des reverse proxies de confiance pour `X-Forwarded-For`. Vide = aucun. |
 | `UPLOAD_DIR` | non | `./data/uploads` | Dossier de stockage des photos (volume `uploads` sous Compose). |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | non | — | Envoi des codes de récupération. Sans SMTP : code affiché dans les logs en développement, jamais en production. `SMTP_FROM` accepte `Meetsme <no-reply@exemple.fr>`. |
+| `PUSH_ENABLED` | non | `false` | `true` active les notifications push (service Expo). |
+| `EXPO_ACCESS_TOKEN` | non | — | Jeton Expo, requis seulement si « enhanced push security » est activé sur le compte. **Secret**, côté API uniquement. |
+| `EXPO_PUBLIC_EAS_PROJECT_ID` | non | — | Identifiant du projet EAS, côté app. Sans lui, l'app ne propose pas les push. |
 | `POSTGRES_PASSWORD` | non | `postgres` | Mot de passe Postgres du Compose local. |
 | `EXPO_PUBLIC_API_URL` | non | `http://localhost:18080` (dev) | URL de l'API pour l'app. **Publique par nature** : n'y mettez jamais de secret. Sur un téléphone physique, utilisez l'IP LAN de votre machine. |
 | `SEED_PASSWORD` | non | `DemoPassword1` | Mot de passe des comptes de démo. |
@@ -124,10 +127,10 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Aucu
 - Les migrations SQL sont dans `services/api/internal/platform/db/migrations/` et embarquées dans le binaire.
 - Au démarrage, chaque fichier est appliqué **une seule fois**, dans l'ordre, dans une transaction, et enregistré dans
   `schema_migrations`. Un verrou consultatif PostgreSQL empêche deux instances de migrer en même temps.
-- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `006_xxx.sql` (ne jamais modifier une migration déjà appliquée).
+- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `007_xxx.sql` (ne jamais modifier une migration déjà appliquée).
 - Tables : `users`, `sessions`, `password_reset_codes`, `profiles`, `preferences`, `interests`, `user_interests`,
   `photos`, `swipes` (likes et passes), `matches`, `conversations`, `conversation_participants`, `messages`, `blocks`,
-  `reports`, `notifications`, `banned_emails`. Contraintes, clés étrangères, unicités et index sont détaillés dans
+  `reports`, `notifications`, `push_tokens`, `banned_emails`. Contraintes, clés étrangères, unicités et index sont détaillés dans
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 > Cette version remplace entièrement le schéma de l'ancien boilerplate SaaS. Sur une base de développement existante,
@@ -216,7 +219,8 @@ Ce qui est couvert :
   récupération de compte, changement de mot de passe, validation et confidentialité des profils, photos (limites, ordre, remplacement, URLs
   signées), découverte → like (et son annulation) → match → conversation → messages → lecture → notifications, **likes simultanés → un seul
   match**, permissions du chat, blocage, signalement (masquage automatique), suppression de compte (données et
-  fichiers), rate limiting, regroupement des notifications de likes.
+  fichiers), rate limiting, regroupement des notifications de likes, push (contenu
+  anonyme, une alerte par conversation non lue, appareil oublié, déconnexion) contre un faux service Expo.
 - **Jest** : validation (âge 18+, dates), formatage (distance approximative, dates), logique du deck de swipe, mises à
   jour du cache du chat, connexion temps réel (reconnexion, connexion morte), lecture d'expiration JWT.
 - **E2E** : `e2e:api` (smoke API du parcours complet) et `e2e:web` (deux navigateurs : inscription → onboarding avec
@@ -241,6 +245,17 @@ La CI GitHub Actions (`.github/workflows/ci.yml`) exécute tout cela : backend, 
   statiques).
 - **Mobile** : builds natifs avec EAS (`npx eas build`) après avoir défini `EXPO_PUBLIC_API_URL`. Les permissions
   (localisation approximative uniquement, photothèque) sont déclarées dans `app.json`.
+
+### Notifications push (facultatif)
+
+Elles exigent un compte Expo et un build natif : elles n'existent ni sur le web, ni dans Expo Go sur Android.
+
+1. `cd apps/mobile && npx eas init`, puis `EXPO_PUBLIC_EAS_PROJECT_ID=<id du projet>` pour les builds.
+2. `npx eas credentials` : clé APNs pour iOS (compte Apple Developer), clé de compte de service FCM V1 pour Android. Android demande
+   aussi le fichier `google-services.json` du projet Firebase, à déclarer dans `app.json` (`android.googleServicesFile`).
+3. Côté API : `PUSH_ENABLED=true` ; elle doit pouvoir joindre `https://exp.host`.
+4. Refaites un build (`npx eas build`) et testez sur un vrai téléphone : la livraison réelle par Apple et Google n'est pas couverte par
+   les tests automatiques.
 
 ## Modération
 
@@ -275,7 +290,7 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 | Matching | `GET /discover?limit=&exclude=`, `POST /swipes`, `DELETE /swipes/:userId` (annuler), `GET /likes`, `DELETE /matches/:matchId` |
 | Chat | `GET /conversations`, `GET/DELETE /conversations/:id`, `GET/POST /conversations/:id/messages`, `POST /conversations/:id/read` |
 | Sécurité | `GET/POST /blocks`, `DELETE /blocks/:userId`, `POST /reports`, `GET /matches/ended` |
-| Notifications | `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/:id/read`, `POST /notifications/read-all` |
+| Notifications | `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/:id/read`, `POST /notifications/read-all`, `PUT /me/push-token` |
 | Temps réel | `GET /ws` (WebSocket : envoyer `{"type":"auth","token":"…"}` puis recevoir `message.new`, `conversation.read`, `match.new`, `match.removed`, `like.removed`, `notification.new`) |
 
 ## Décisions techniques et produit
@@ -321,8 +336,11 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
   retour de la personne.
 - **Suppression de compte** : mot de passe redemandé, suppression en cascade de toutes les données personnelles et
   des fichiers photos ; les signalements restent (anonymisés) pour l'historique de modération.
-- **Notifications** : in-app + temps réel (match, likes regroupés). Les notifications push natives ne sont pas
-  activées (elles nécessitent un compte EAS/FCM/APNs) ; l'architecture `Notifier` permet de les ajouter.
+- **Notifications** : in-app + temps réel (match, likes regroupés), et push sur téléphone pour les matchs, likes et
+  messages une fois [configurées](#notifications-push-facultatif). Les push ne contiennent ni nom ni texte de message :
+  ils traversent des tiers et s'affichent sur l'écran verrouillé. Un message n'alerte que s'il n'est pas lu dans les 3 s,
+  et une seule fois tant que la conversation reste non lue (à nouveau après une heure sans message). La permission est
+  demandée après le premier message envoyé, jamais au lancement.
 - **Session** : access token 15 min + refresh token rotatif (30 jours), révoqués à la récupération de
   mot de passe. Chaque requête vérifie que la session du jeton est toujours active : déconnexion, récupération et
   suppression de compte prennent effet immédiatement.

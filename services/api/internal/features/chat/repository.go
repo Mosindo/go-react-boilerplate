@@ -31,6 +31,7 @@ type Repository interface {
 	Access(ctx context.Context, userID, conversationID string) (access, error)
 	ListMessages(ctx context.Context, conversationID string, after *time.Time, cursor *httpx.Cursor, limit int) ([]Message, error)
 	CreateMessage(ctx context.Context, conversationID, senderID, body string) (Message, error)
+	NeedsAlert(ctx context.Context, recipientID string, msg Message) (bool, error)
 	MarkRead(ctx context.Context, userID, conversationID string) (time.Time, error)
 	Hide(ctx context.Context, userID, conversationID string) error
 }
@@ -205,6 +206,33 @@ func (r *PGRepository) CreateMessage(ctx context.Context, conversationID, sender
 		return Message{}, err
 	}
 	return m, tx.Commit(ctx)
+}
+
+// NeedsAlert reports whether the recipient should be alerted of a message: it
+// is still unread, the conversation is still open, and no unread message of the
+// hour before has already alerted them.
+func (r *PGRepository) NeedsAlert(ctx context.Context, recipientID string, msg Message) (bool, error) {
+	var needed bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM conversation_participants cp
+			JOIN conversations c ON c.id = cp.conversation_id
+			JOIN matches m ON m.id = c.match_id
+			WHERE cp.conversation_id = $1 AND cp.user_id = $2
+			  AND m.unmatched_at IS NULL
+			  AND (cp.last_read_at IS NULL OR cp.last_read_at < $4)
+			  AND NOT EXISTS (
+			    SELECT 1 FROM messages earlier
+			    WHERE earlier.conversation_id = $1
+			      AND earlier.sender_id <> $2
+			      AND earlier.id <> $3
+			      AND earlier.created_at <= $4
+			      AND earlier.created_at > GREATEST(COALESCE(cp.last_read_at, '-infinity'::timestamptz), $4 - INTERVAL '1 hour')
+			  )
+		)
+	`, msg.ConversationID, recipientID, msg.ID, msg.CreatedAt).Scan(&needed)
+	return needed, err
 }
 
 func (r *PGRepository) MarkRead(ctx context.Context, userID, conversationID string) (time.Time, error) {

@@ -19,6 +19,9 @@ type Repository interface {
 	Create(ctx context.Context, userID, kind, title, body string, data map[string]string) (Notification, error)
 	Collapse(ctx context.Context, userID, kind string) (Notification, bool, error)
 	DeleteUnread(ctx context.Context, userID, kind string) error
+	SavePushToken(ctx context.Context, sessionID, token string) error
+	PushTokens(ctx context.Context, userID string) ([]string, error)
+	DeletePushTokens(ctx context.Context, tokens []string) error
 }
 
 type PGRepository struct {
@@ -119,5 +122,49 @@ func (r *PGRepository) DeleteUnread(ctx context.Context, userID, kind string) er
 	_, err := r.db.Exec(ctx, `
 		DELETE FROM notifications WHERE user_id = $1 AND type = $2 AND is_read = FALSE
 	`, userID, kind)
+	return err
+}
+
+// SavePushToken attaches a device to a session. A device that was attached to
+// another session (other account, reinstalled app) leaves it.
+func (r *PGRepository) SavePushToken(ctx context.Context, sessionID, token string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// Serializes registrations of the same device, which would otherwise break
+	// the unique index.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, token); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM push_tokens WHERE token = $1 AND session_id <> $2`, token, sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO push_tokens (session_id, token) VALUES ($1, $2)
+		ON CONFLICT (session_id) DO UPDATE SET token = EXCLUDED.token, updated_at = NOW()
+	`, sessionID, token); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// PushTokens returns the devices of a user that are still signed in.
+func (r *PGRepository) PushTokens(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT pt.token
+		FROM sessions s
+		JOIN push_tokens pt ON pt.session_id = s.id
+		WHERE s.user_id = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW()
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (r *PGRepository) DeletePushTokens(ctx context.Context, tokens []string) error {
+	_, err := r.db.Exec(ctx, `DELETE FROM push_tokens WHERE token = ANY($1)`, tokens)
 	return err
 }

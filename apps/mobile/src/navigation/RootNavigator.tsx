@@ -1,8 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
-import { DarkTheme, DefaultTheme, NavigationContainer, type Theme as NavTheme } from "@react-navigation/native";
+import { DarkTheme, DefaultTheme, NavigationContainer, useNavigation, type Theme as NavTheme } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo } from "react";
 import { Platform } from "react-native";
 import { MatchModal } from "../components/MatchModal";
 import { showMatch } from "../components/matchStore";
@@ -31,6 +31,7 @@ import PreferencesScreen from "../screens/me/PreferencesScreen";
 import PrivacyScreen from "../screens/me/PrivacyScreen";
 import NotificationsScreen from "../screens/notifications/NotificationsScreen";
 import OnboardingScreen from "../screens/onboarding/OnboardingScreen";
+import { onPushOpened, registerPush } from "../push";
 import { useTheme } from "../theme";
 import { networkErrorMessage } from "../api/client";
 import { Button, ErrorState, LoadingState, Screen } from "../ui";
@@ -91,14 +92,27 @@ function MainTabs() {
 
 function SignedInApp() {
   const { me } = useAuth();
+  const navigation = useNavigation();
   useRealtimeSync(me?.id ?? null, showMatch);
+
+  useEffect(() => {
+    void registerPush();
+    return onPushOpened((target) => {
+      if (target.screen === "Chat") {
+        navigation.navigate("Chat", { conversationId: target.conversationId });
+      } else {
+        navigation.navigate("Tabs", { screen: "Likes" });
+      }
+    });
+  }, [navigation]);
 
   return (
     <>
       <MainStack.Navigator screenOptions={{ headerShown: false }}>
         <MainStack.Screen name="Tabs" component={MainTabs} />
         <MainStack.Screen name="ProfileDetail" component={ProfileDetailScreen} options={{ presentation: "modal" }} />
-        <MainStack.Screen name="Chat" component={ChatScreen} />
+        {/* One screen per conversation: a push opened from a chat must not carry its draft to another person. */}
+        <MainStack.Screen name="Chat" component={ChatScreen} getId={({ params }) => params.conversationId} />
         <MainStack.Screen name="Notifications" component={NotificationsScreen} />
         <MainStack.Screen name="EditProfile" component={EditProfileScreen} />
         <MainStack.Screen name="Photos" component={PhotosScreen} />

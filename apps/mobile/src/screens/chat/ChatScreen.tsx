@@ -23,6 +23,7 @@ import { keys } from "../../hooks/queryClient";
 import { clearUnread, insertMessage, removeMessage, useConversation, useMessages } from "../../hooks/queries";
 import { useAuth } from "../../hooks/useAuth";
 import type { MainStackParamList } from "../../navigation/types";
+import { registerPush } from "../../push";
 import { useTheme } from "../../theme";
 import { Avatar, ErrorState, IconButton, LoadingState, Text, showToast } from "../../ui";
 import { formatClock, formatDayLabel, sameDay } from "../../utils/format";
@@ -30,6 +31,14 @@ import { formatClock, formatDayLabel, sameDay } from "../../utils/format";
 type Props = NativeStackScreenProps<MainStackParamList, "Chat">;
 
 const MAX_LENGTH = 2000;
+
+let askedForPush = false;
+
+async function askForPushOnce() {
+  if (askedForPush) return;
+  askedForPush = true;
+  await registerPush({ ask: true });
+}
 
 export default function ChatScreen({ navigation, route }: Props) {
   const { conversationId } = route.params;
@@ -85,6 +94,8 @@ export default function ChatScreen({ navigation, route }: Props) {
       const saved = await chatApi.send(conversationId, body);
       client.setQueryData(keys.messages(conversationId), (data: Parameters<typeof insertMessage>[0]) => insertMessage(data, saved, tempId));
       void client.invalidateQueries({ queryKey: keys.conversations });
+      // The moment when being told of the answer makes sense.
+      void askForPushOnce();
     } catch (e) {
       client.setQueryData(keys.messages(conversationId), (data: Parameters<typeof removeMessage>[0]) => removeMessage(data, tempId));
       // Give the text back without erasing what was typed meanwhile.

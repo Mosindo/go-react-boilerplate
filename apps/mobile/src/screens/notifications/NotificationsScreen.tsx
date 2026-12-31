@@ -6,6 +6,7 @@ import { FlatList, Pressable, RefreshControl, StyleSheet, View } from "react-nat
 import { errorMessage } from "../../api/client";
 import { notificationsApi } from "../../api/endpoints";
 import type { AppNotification } from "../../api/types";
+import { PushCard } from "../../components/PushCard";
 import { keys } from "../../hooks/queryClient";
 import { useMarkNotificationRead, useNotifications } from "../../hooks/queries";
 import { useTheme } from "../../theme";
@@ -49,6 +50,7 @@ export default function NotificationsScreen() {
           ) : null
         }
       />
+      <PushCard />
       {query.isLoading ? (
         <LoadingState />
       ) : query.isError && !query.data ? (

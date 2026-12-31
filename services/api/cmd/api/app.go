@@ -18,6 +18,7 @@ import (
 	"example.com/api/internal/platform/mailer"
 	"example.com/api/internal/platform/media"
 	"example.com/api/internal/platform/middleware"
+	"example.com/api/internal/platform/push"
 	"example.com/api/internal/platform/realtime"
 	"example.com/api/internal/platform/storage"
 	"github.com/gin-gonic/gin"
@@ -28,6 +29,8 @@ type app struct {
 	router *gin.Engine
 	hub    *realtime.Hub
 	auth   *auth.Service
+	// notifications sends phone pushes in the background.
+	notifications *notifications.Service
 }
 
 // newApp is the composition root: it wires platform services and features.
@@ -78,10 +81,14 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	})
 
 	authService := auth.NewService(authRepo, jwtSecret, mail, store, hub)
-	notificationsService := notifications.NewService(notifications.NewPGRepository(pool), hub)
+	var pushSender push.Sender // nil: phone pushes are disabled
+	if cfg.Push.Enabled {
+		pushSender = push.NewExpo(cfg.Push.Endpoint, cfg.Push.AccessToken)
+	}
+	notificationsService := notifications.NewService(notifications.NewPGRepository(pool), hub, pushSender)
 	photosService := photos.NewService(photos.NewPGRepository(pool), store, signer)
 	discoveryService := discovery.NewService(discovery.NewPGRepository(pool), profilesService, notificationsService, hub, discovery.DefaultRanker{})
-	chatService := chat.NewService(chat.NewPGRepository(pool), signer, hub)
+	chatService := chat.NewService(chat.NewPGRepository(pool), signer, hub, notificationsService, cfg.Push.MessageDelay)
 	safetyService := safety.NewService(safety.NewPGRepository(pool), signer, hub)
 
 	// Router
@@ -122,11 +129,11 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, mailOverride mailer.Mailer) (
 	discovery.RegisterRoutes(r, discovery.NewHandler(discoveryService), requireUser, swipeLimit, undoLimit)
 	chat.RegisterRoutes(r, chat.NewHandler(chatService), requireUser, messageLimit)
 	safety.RegisterRoutes(r, safety.NewHandler(safetyService), requireUser, writeLimit)
-	notifications.RegisterRoutes(r, notifications.NewHandler(notificationsService), requireUser)
+	notifications.RegisterRoutes(r, notifications.NewHandler(notificationsService), requireUser, writeLimit)
 
 	r.NoRoute(func(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "route not found", "code": "not_found"})
 	})
 
-	return &app{router: r, hub: hub, auth: authService}, nil
+	return &app{router: r, hub: hub, auth: authService, notifications: notificationsService}, nil
 }

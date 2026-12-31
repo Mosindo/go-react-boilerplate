@@ -69,6 +69,9 @@ type env struct {
 	mail      *captureMailer
 	auth      *auth.Service
 	uploadDir string
+	push      *fakeExpo
+	// waitForPushes blocks until the pushes triggered so far are sent.
+	waitForPushes func()
 }
 
 func setup(t *testing.T) *env {
@@ -97,6 +100,8 @@ func setup(t *testing.T) *env {
 
 	uploadDir := t.TempDir()
 	cfg := config.Config{Env: "test", JWTSecret: "integration-secret-0123456789-abcdefghij", UploadDir: uploadDir}
+	expo := newFakeExpo(t)
+	cfg.Push = config.PushConfig{Enabled: true, Endpoint: expo.srv.URL, MessageDelay: 300 * time.Millisecond}
 	mail := &captureMailer{}
 	application, err := newApp(cfg, pool, mail)
 	if err != nil {
@@ -105,10 +110,12 @@ func setup(t *testing.T) *env {
 	srv := httptest.NewServer(application.router)
 	t.Cleanup(func() {
 		srv.Close()
+		application.notifications.WaitForPushes()
 		cleanup()
 		pool.Close()
 	})
-	return &env{t: t, srv: srv, pool: pool, mail: mail, auth: application.auth, uploadDir: uploadDir}
+	return &env{t: t, srv: srv, pool: pool, mail: mail, auth: application.auth, uploadDir: uploadDir,
+		push: expo, waitForPushes: application.notifications.WaitForPushes}
 }
 
 type user struct {

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"example.com/api/internal/features/notifications"
 	"example.com/api/internal/platform/apperr"
 	"example.com/api/internal/platform/httpx"
 	"example.com/api/internal/platform/media"
+	"example.com/api/internal/platform/push"
 	"example.com/api/internal/platform/realtime"
 )
 
@@ -19,14 +22,23 @@ var (
 	ErrMessageTooLong       = apperr.Validation("message_too_long", "message is limited to 2000 characters")
 )
 
+// Alerter alerts the phones of a user.
+type Alerter interface {
+	Push(userID string, msg push.Message, delay time.Duration, relevant func(context.Context) (bool, error))
+}
+
 type Service struct {
 	repo      Repository
 	signer    *media.Signer
 	publisher realtime.Publisher
+	alerter   Alerter
+	// alertDelay leaves time to the recipient to read a message if the
+	// conversation is on screen, on this phone or elsewhere.
+	alertDelay time.Duration
 }
 
-func NewService(repo Repository, signer *media.Signer, publisher realtime.Publisher) *Service {
-	return &Service{repo: repo, signer: signer, publisher: publisher}
+func NewService(repo Repository, signer *media.Signer, publisher realtime.Publisher, alerter Alerter, alertDelay time.Duration) *Service {
+	return &Service{repo: repo, signer: signer, publisher: publisher, alerter: alerter, alertDelay: alertDelay}
 }
 
 func (s *Service) ListConversations(ctx context.Context, userID string, cursor *httpx.Cursor, limit int) (ConversationsResponse, error) {
@@ -100,6 +112,13 @@ func (s *Service) Send(ctx context.Context, userID, conversationID, body string)
 	evt := realtime.Event{Type: "message.new", Data: msg}
 	s.publisher.Publish(acc.PeerID, evt)
 	s.publisher.Publish(userID, evt) // other devices of the sender
+	s.alerter.Push(acc.PeerID, push.Message{
+		Title: "Nouveau message",
+		Body:  "Ouvrez Meetsme pour le lire.",
+		Data:  map[string]string{"type": notifications.TypeMessageNew, "conversationId": conversationID},
+	}, s.alertDelay, func(ctx context.Context) (bool, error) {
+		return s.repo.NeedsAlert(ctx, acc.PeerID, msg)
+	})
 	return msg, nil
 }
 

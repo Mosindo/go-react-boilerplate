@@ -31,6 +31,7 @@ const sections: { title: string; items: string[] }[] = [
       "Votre genre et les personnes que vous souhaitez rencontrer servent à vous proposer des profils compatibles.",
       "Votre position est facultative, arrondie à environ 1 km, et supprimable à tout moment. Les autres voient au plus une distance approximative.",
       "Les métadonnées de vos photos, dont le lieu de prise de vue, sont effacées à l'envoi.",
+      "Si vous activez les notifications du téléphone, elles passent par les services d'Expo, d'Apple ou de Google, sans aucun nom ni contenu de message.",
       "Supprimer votre compte efface votre profil, vos photos, vos likes, vos matchs et vos messages. Les signalements sont conservés sans votre identité.",
       "Si un compte est banni, seule une empreinte de son email est conservée."
     ]

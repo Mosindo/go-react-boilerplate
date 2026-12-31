@@ -60,7 +60,7 @@ Target structure:
   - `middleware/`
   - `logger/`
   - `errors/`
-  - `httpx/`, `apperr/`, `storage/`, `media/`, `geo/`, `mailer/`, `realtime/`
+  - `httpx/`, `apperr/`, `storage/`, `media/`, `geo/`, `mailer/`, `push/`, `realtime/`
 - `features/`
   - `auth/`
   - `profiles/`

@@ -118,5 +118,6 @@ export const notificationsApi = {
   },
   unreadCount: async () => (await api<{ unread: number }>("/notifications/unread-count")).unread,
   markRead: (id: string) => api<void>(`/notifications/${id}/read`, { method: "POST" }),
-  markAllRead: () => api<void>("/notifications/read-all", { method: "POST" })
+  markAllRead: () => api<void>("/notifications/read-all", { method: "POST" }),
+  registerPushToken: (token: string) => api<void>("/me/push-token", { method: "PUT", body: { token } })
 };

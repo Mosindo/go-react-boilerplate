@@ -10,7 +10,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
    │  REST JSON (Bearer JWT)          WebSocket /ws (événements)
    ▼                                   ▼
  API Go (Gin) ── un seul serveur HTTP ─┬─ features : auth, profiles, photos, discovery, chat, safety, notifications
-                                       ├─ platform : config, db, middleware, httpx, apperr, storage, media, geo, mailer, realtime
+                                       ├─ platform : config, db, middleware, httpx, apperr, storage, media, geo, mailer, push, realtime
                                        ▼
                                PostgreSQL 16 (pool pgx partagé)      Disque (photos, UPLOAD_DIR)
 ```
@@ -37,6 +37,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
 | `media` | URLs de photos signées HMAC-SHA256, expiration alignée sur des fenêtres d'une heure (cacheables). |
 | `geo` | Arrondi des coordonnées (~1 km), distance haversine, distance approximative affichée. |
 | `mailer` | SMTP (envoi en arrière-plan, borné à 30 s), ou journalisation en développement, ou désactivé en production sans SMTP. |
+| `push` | Envoi vers les téléphones par le service Expo (interface `Sender`), lots de 100, repérage des appareils disparus. |
 | `realtime` | Hub WebSocket en mémoire, interface `Publisher`. |
 
 ### 2.2 Features
@@ -49,7 +50,7 @@ photos) et les mesures de sécurité. Le [README](../README.md) couvre l'install
 | `discovery` | Fil de découverte (candidats compatibles + classement), swipes, création des matchs, likes reçus, unmatch. |
 | `chat` | Conversations (une par match), messages paginés, accusés de lecture, suppression locale (liste et historique effacés pour l'appelant seulement). |
 | `safety` | Blocages, signalements (avec blocage automatique et masquage à 3 signalements), matchs terminés encore signalables (30 jours). |
-| `notifications` | Notifications in-app créées uniquement par le serveur, lecture, compteur, regroupement des likes. |
+| `notifications` | Notifications in-app créées uniquement par le serveur, lecture, compteur, regroupement des likes. Push en arrière-plan (jamais bloquant pour la requête). |
 
 ## 3. Modèle de données
 
@@ -73,6 +74,7 @@ données. Les signalements gardent une ligne avec références mises à `NULL`.
 | `blocks` | PK `(blocker_id, blocked_id)` | `(blocked_id, blocker_id)` |
 | `reports` | raison ∈ liste fermée, statut, un rapport par paire auteur/cible | `(status, created_at)`, `(reported_id, created_at)` |
 | `banned_emails` | empreinte SHA-256 de l'email (PK), vérifiée à l'inscription ; aucune référence au compte supprimé | PK |
+| `push_tokens` | PK `session_id` (un appareil par session, supprimé avec elle), jeton unique | PK, `token` |
 | `notifications` | type ∈ {match.new, like.received}, données JSON | `(user_id, created_at, id)`, non lues |
 
 ## 4. Flux critiques
@@ -139,6 +141,18 @@ notification non lue de la cible est supprimée s'il ne lui reste aucun autre li
 4. Les URLs `/media/photos/:id?e=…&s=…` ne sont fournies que par des endpoints ayant déjà vérifié le droit de voir le
    profil ; elles expirent après 1 à 2 h. Le client utilise l'id de la photo comme clé de cache.
 
+### 4.5 Push sur téléphone
+
+- L'app envoie son jeton Expo à `PUT /me/push-token` à chaque lancement si la permission est accordée. Le jeton est lié à
+  la **session** : déconnexion, récupération de mot de passe ou bannissement coupent les push sans code dédié. Un
+  téléphone suit le dernier compte connecté.
+- Le contenu est générique (ni nom, ni message) ; `data` ne porte que le type et l'id de conversation, que l'app
+  valide avant de naviguer.
+- Message : envoi différé de 3 s, puis `NeedsAlert` vérifie qu'il n'est toujours pas lu, que le match est actif et
+  qu'aucun message non lu de l'heure précédente n'a déjà alerté.
+- Un jeton refusé (`DeviceNotRegistered`) est supprimé. Les reçus différés d'Expo ne sont pas consultés : un jeton mort
+  non signalé à l'envoi disparaît avec sa session (30 jours d'inactivité au plus).
+
 ## 5. Sécurité
 
 | Sujet | Mesure |
@@ -176,6 +190,5 @@ instance.
 
 - Nouvelle feature backend : créer `internal/features/<nom>/` avec les cinq fichiers, l'enregistrer dans
   `cmd/api/app.go`, ajouter une migration `NNN_<nom>.sql` et des tests d'intégration dans `cmd/api`.
-- Notifications push : implémenter un `Notifier` qui, en plus de l'in-app, envoie via Expo Push/FCM/APNs.
 - Stockage S3 : implémenter `storage.Storage` et le brancher dans `app.go`.
 - Recommandation : implémenter `discovery.Ranker`.

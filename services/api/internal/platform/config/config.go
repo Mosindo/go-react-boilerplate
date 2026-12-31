@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const minJWTSecretLength = 32
@@ -21,6 +22,16 @@ type Config struct {
 	TrustedProxies []string
 	UploadDir      string
 	SMTP           SMTPConfig
+	Push           PushConfig
+}
+
+// PushConfig controls phone pushes, sent through the Expo push service.
+type PushConfig struct {
+	Enabled     bool
+	AccessToken string
+	Endpoint    string // empty = Expo; only tests change it
+	// MessageDelay is how long a new message may be read before phones ring.
+	MessageDelay time.Duration
 }
 
 type SMTPConfig struct {
@@ -45,6 +56,11 @@ func Load() (Config, error) {
 		return Config{}, errors.New("SMTP_PORT must be a valid port number")
 	}
 
+	pushEnabled, err := strconv.ParseBool(getenv("PUSH_ENABLED", "false"))
+	if err != nil {
+		return Config{}, errors.New("PUSH_ENABLED must be true or false")
+	}
+
 	cfg := Config{
 		Env:            strings.ToLower(getenv("APP_ENV", "development")),
 		Port:           getenv("PORT", "8080"),
@@ -59,6 +75,11 @@ func Load() (Config, error) {
 			Username: strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
 			Password: os.Getenv("SMTP_PASSWORD"),
 			From:     strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		},
+		Push: PushConfig{
+			Enabled:      pushEnabled,
+			AccessToken:  strings.TrimSpace(os.Getenv("EXPO_ACCESS_TOKEN")),
+			MessageDelay: 3 * time.Second,
 		},
 	}
 
