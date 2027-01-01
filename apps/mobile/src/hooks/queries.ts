@@ -89,15 +89,22 @@ export function useUnreadMessages(): number {
 type MessagesData = InfiniteData<MessagesPage, string | null>;
 type ConversationsData = InfiniteData<Page<Conversation>, string | null>;
 
-/** Inserts a message at the top of the first page (newest first), deduplicated. */
+/**
+ * Inserts a message at the top of the first page (newest first). A message
+ * already listed is updated in place: a retry may return an older one.
+ */
 export function insertMessage(data: MessagesData | undefined, message: Message, replaceId?: string): MessagesData | undefined {
   if (!data) {
     return data;
   }
+  const known = data.pages.some((page) => page.messages.some((m) => m.id === message.id));
   const pages = data.pages.map((page) => ({
     ...page,
-    messages: page.messages.filter((m) => m.id !== message.id && m.id !== replaceId)
+    messages: page.messages.filter((m) => m.id !== replaceId).map((m) => (m.id === message.id ? message : m))
   }));
+  if (known) {
+    return { ...data, pages };
+  }
   pages[0] = { ...pages[0], messages: [message, ...pages[0].messages] };
   return { ...data, pages };
 }

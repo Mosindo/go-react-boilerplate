@@ -32,6 +32,11 @@ type Props = NativeStackScreenProps<MainStackParamList, "Chat">;
 
 const MAX_LENGTH = 2000;
 
+/** Unique among the messages of one sender in one conversation, which is all the server needs. */
+function newClientId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 let askedForPush = false;
 
 async function askForPushOnce() {
@@ -49,6 +54,9 @@ export default function ChatScreen({ navigation, route }: Props) {
   const messages = useMessages(conversationId);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<TextInput>(null);
+  // The last send that failed. It may have reached the server all the same, so
+  // sending the same text again reuses its id.
+  const failedSend = useRef<{ body: string; clientId: string } | null>(null);
 
   const list = useMemo(() => messages.data?.pages.flatMap((p) => p.messages) ?? [], [messages.data]);
   const peerLastReadAt = messages.data?.pages[0]?.peerLastReadAt ?? conversation.data?.peerLastReadAt ?? null;
@@ -86,17 +94,20 @@ export default function ChatScreen({ navigation, route }: Props) {
   const send = async () => {
     const body = draft.trim();
     if (!body || !me) return;
-    const tempId = `pending-${Date.now()}`;
+    const clientId = failedSend.current?.body === body ? failedSend.current.clientId : newClientId();
+    failedSend.current = null;
+    const tempId = `pending-${clientId}`;
     const optimistic: Message = { id: tempId, conversationId, senderId: me.id, body, createdAt: new Date().toISOString(), pending: true };
     setDraft("");
     client.setQueryData(keys.messages(conversationId), (data: Parameters<typeof insertMessage>[0]) => insertMessage(data, optimistic));
     try {
-      const saved = await chatApi.send(conversationId, body);
+      const saved = await chatApi.send(conversationId, body, clientId);
       client.setQueryData(keys.messages(conversationId), (data: Parameters<typeof insertMessage>[0]) => insertMessage(data, saved, tempId));
       void client.invalidateQueries({ queryKey: keys.conversations });
       // The moment when being told of the answer makes sense.
       void askForPushOnce();
     } catch (e) {
+      failedSend.current = { body, clientId };
       client.setQueryData(keys.messages(conversationId), (data: Parameters<typeof removeMessage>[0]) => removeMessage(data, tempId));
       // Give the text back without erasing what was typed meanwhile.
       setDraft((typed) => (typed.trim() ? `${body}\n${typed}`.slice(0, MAX_LENGTH) : body));

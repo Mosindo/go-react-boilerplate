@@ -91,7 +91,9 @@ export const chatApi = {
   },
   conversation: (id: string) => api<Conversation>(`/conversations/${id}`),
   messages: (id: string, cursor?: string | null) => api<MessagesPage>(`/conversations/${id}/messages`, { query: { cursor, limit: 30 } }),
-  send: (id: string, body: string) => api<Message>(`/conversations/${id}/messages`, { method: "POST", body: { body } }),
+  /** clientId identifies the message: sending again with the same one never delivers it twice. */
+  send: (id: string, body: string, clientId: string) =>
+    api<Message>(`/conversations/${id}/messages`, { method: "POST", body: { body, clientId } }),
   markRead: (id: string) => api<void>(`/conversations/${id}/read`, { method: "POST" }),
   hide: (id: string) => api<void>(`/conversations/${id}`, { method: "DELETE" })
 };

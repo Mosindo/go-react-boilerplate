@@ -49,6 +49,9 @@ type MessagesResponse struct {
 
 type SendMessageRequest struct {
 	Body string `json:"body" binding:"required,max=8000"`
+	// ClientID makes retries safe: sending again with the same id returns the
+	// message already stored.
+	ClientID string `json:"clientId" binding:"max=64"`
 }
 
 type ReadEvent struct {

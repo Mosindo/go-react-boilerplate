@@ -81,7 +81,7 @@ func (h *Handler) Send(c *gin.Context) {
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	msg, err := h.service.Send(c.Request.Context(), httpx.UserID(c), id, req.Body)
+	msg, err := h.service.Send(c.Request.Context(), httpx.UserID(c), id, req.Body, req.ClientID)
 	if err != nil {
 		httpx.Fail(c, "chat.send", err)
 		return

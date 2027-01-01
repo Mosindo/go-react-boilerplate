@@ -289,6 +289,28 @@ async function main() {
     await setTabHidden(leo, false);
     await ana.getByTestId("message-receipt").filter({ hasText: "Lu" }).waitFor({ timeout: 10000 });
 
+    step("a message whose response was lost is not delivered twice");
+    const lost = "Réponse perdue en route";
+    const sendUrl = (url) => url.pathname.endsWith("/messages");
+    await ana.route(sendUrl, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fetch();
+      return route.abort();
+    });
+    await ana.getByTestId("chat-input").fill(lost);
+    await ana.getByTestId("chat-send").click();
+    await leo.getByText(lost).waitFor({ timeout: 10000 });
+    for (let i = 0; i < 50 && (await ana.getByTestId("chat-input").inputValue()) !== lost; i++) await ana.waitForTimeout(100);
+    await ana.unroute(sendUrl);
+    const retried = ana.waitForResponse((r) => r.request().method() === "POST" && sendUrl(new URL(r.url())));
+    await ana.getByTestId("chat-send").click();
+    if (!(await retried).ok()) throw new Error("the retry was refused");
+    await leo.waitForTimeout(500);
+    for (const page of [ana, leo]) {
+      const copies = await page.getByTestId("chat-screen").getByText(lost, { exact: true }).count();
+      if (copies !== 1) throw new Error(`expected the message once, got ${copies}`);
+    }
+
     step("Ana keeps her conversations on screen while the server is failing");
     let failures = 0;
     const listUrl = (url) => url.pathname === "/conversations";

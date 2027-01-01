@@ -30,7 +30,7 @@ type Repository interface {
 	ListConversations(ctx context.Context, userID string, cursor *httpx.Cursor, limit int, conversationID *string) ([]conversationRow, error)
 	Access(ctx context.Context, userID, conversationID string) (access, error)
 	ListMessages(ctx context.Context, conversationID string, after *time.Time, cursor *httpx.Cursor, limit int) ([]Message, error)
-	CreateMessage(ctx context.Context, conversationID, senderID, body string) (Message, error)
+	CreateMessage(ctx context.Context, conversationID, senderID, body, clientID string) (msg Message, created bool, err error)
 	NeedsAlert(ctx context.Context, recipientID string, msg Message) (bool, error)
 	MarkRead(ctx context.Context, userID, conversationID string) (time.Time, error)
 	Hide(ctx context.Context, userID, conversationID string) error
@@ -162,10 +162,13 @@ func (r *PGRepository) ListMessages(ctx context.Context, conversationID string, 
 	})
 }
 
-func (r *PGRepository) CreateMessage(ctx context.Context, conversationID, senderID, body string) (Message, error) {
+// CreateMessage stores a message. When clientID is set and was already used by
+// the sender in this conversation, it returns that earlier message instead,
+// with created = false.
+func (r *PGRepository) CreateMessage(ctx context.Context, conversationID, senderID, body, clientID string) (Message, bool, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
-		return Message{}, err
+		return Message{}, false, err
 	}
 	defer tx.Rollback(ctx)
 
@@ -180,32 +183,41 @@ func (r *PGRepository) CreateMessage(ctx context.Context, conversationID, sender
 		FOR SHARE OF m
 	`, conversationID).Scan(&matchID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Message{}, errRepoNotFound
+		return Message{}, false, errRepoNotFound
 	}
 	if err != nil {
-		return Message{}, err
+		return Message{}, false, err
 	}
 
 	var m Message
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO messages (conversation_id, sender_id, body) VALUES ($1, $2, $3)
+	err = tx.QueryRow(ctx, `
+		INSERT INTO messages (conversation_id, sender_id, body, client_id) VALUES ($1, $2, $3, NULLIF($4, ''))
+		ON CONFLICT (conversation_id, sender_id, client_id) WHERE client_id IS NOT NULL DO NOTHING
 		RETURNING id, conversation_id, sender_id, body, created_at
-	`, conversationID, senderID, body).Scan(&m.ID, &m.ConversationID, &m.SenderID, &m.Body, &m.CreatedAt); err != nil {
-		return Message{}, err
+	`, conversationID, senderID, body, clientID).Scan(&m.ID, &m.ConversationID, &m.SenderID, &m.Body, &m.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `
+			SELECT id, conversation_id, sender_id, body, created_at FROM messages
+			WHERE conversation_id = $1 AND sender_id = $2 AND client_id = $3
+		`, conversationID, senderID, clientID).Scan(&m.ID, &m.ConversationID, &m.SenderID, &m.Body, &m.CreatedAt)
+		return m, false, err
+	}
+	if err != nil {
+		return Message{}, false, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE conversations SET last_message_at = GREATEST(last_message_at, $2) WHERE id = $1
 	`, conversationID, m.CreatedAt); err != nil {
-		return Message{}, err
+		return Message{}, false, err
 	}
 	// Sending a message counts as having read the conversation.
 	if _, err := tx.Exec(ctx, `
 		UPDATE conversation_participants SET last_read_at = $3
 		WHERE conversation_id = $1 AND user_id = $2
 	`, conversationID, senderID, m.CreatedAt); err != nil {
-		return Message{}, err
+		return Message{}, false, err
 	}
-	return m, tx.Commit(ctx)
+	return m, true, tx.Commit(ctx)
 }
 
 // NeedsAlert reports whether the recipient should be alerted of a message: it

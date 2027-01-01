@@ -93,7 +93,7 @@ func (s *Service) ListMessages(ctx context.Context, userID, conversationID strin
 	return resp, nil
 }
 
-func (s *Service) Send(ctx context.Context, userID, conversationID, body string) (Message, error) {
+func (s *Service) Send(ctx context.Context, userID, conversationID, body, clientID string) (Message, error) {
 	cleaned, err := ValidateMessage(body)
 	if err != nil {
 		return Message{}, err
@@ -102,12 +102,15 @@ func (s *Service) Send(ctx context.Context, userID, conversationID, body string)
 	if err != nil {
 		return Message{}, err
 	}
-	msg, err := s.repo.CreateMessage(ctx, conversationID, userID, cleaned)
+	msg, created, err := s.repo.CreateMessage(ctx, conversationID, userID, cleaned, strings.TrimSpace(clientID))
 	if errors.Is(err, errRepoNotFound) {
 		return Message{}, ErrConversationNotFound
 	}
 	if err != nil {
 		return Message{}, err
+	}
+	if !created {
+		return msg, nil // retry of a message already delivered
 	}
 	evt := realtime.Event{Type: "message.new", Data: msg}
 	s.publisher.Publish(acc.PeerID, evt)

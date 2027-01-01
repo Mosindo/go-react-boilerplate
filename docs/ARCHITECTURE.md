@@ -70,7 +70,7 @@ données. Les signalements gardent une ligne avec références mises à `NULL`.
 | `matches` | paire ordonnée `user_a_id < user_b_id`, `UNIQUE (user_a_id, user_b_id)` → aucun doublon possible ; `unmatched_at` | `(user_b_id, user_a_id)` |
 | `conversations` | `match_id` unique (une conversation par match), `last_message_at` | — |
 | `conversation_participants` | PK `(conversation_id, user_id)`, `last_read_at`, `hidden_at` | `(user_id, conversation_id)` |
-| `messages` | corps 1–2000 caractères | `(conversation_id, created_at DESC, id DESC)` |
+| `messages` | corps 1–2000 caractères, `client_id` unique par expéditeur et conversation (renvoi sans doublon) | `(conversation_id, created_at DESC, id DESC)` |
 | `blocks` | PK `(blocker_id, blocked_id)` | `(blocked_id, blocker_id)` |
 | `reports` | raison ∈ liste fermée, statut, un rapport par paire auteur/cible | `(status, created_at)`, `(reported_id, created_at)` |
 | `banned_emails` | empreinte SHA-256 de l'email (PK), vérifiée à l'inscription ; aucune référence au compte supprimé | PK |

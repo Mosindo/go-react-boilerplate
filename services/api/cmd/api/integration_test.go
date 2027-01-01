@@ -1510,3 +1510,49 @@ func TestLikeAfterAPassIsNotAnnounced(t *testing.T) {
 		t.Fatalf("a like after a pass was announced %d time(s)", count)
 	}
 }
+
+// A phone that loses the response to a send tries again: the message must be
+// stored and delivered once, even when both attempts run at the same time.
+func TestRetriedMessageIsStoredOnce(t *testing.T) {
+	e := setup(t)
+	a, b, convID := e.matchPair()
+	path := "/conversations/" + convID + "/messages"
+	send := func(u user, body, clientID string) string {
+		var msg struct{ ID string }
+		r := e.do("POST", path, u.Access, map[string]string{"body": body, "clientId": clientID})
+		e.expect(r, 201, "send")
+		r.json(t, &msg)
+		return msg.ID
+	}
+
+	ids := make(chan string, 5)
+	for range cap(ids) {
+		go func() {
+			var msg struct{ ID string }
+			_ = json.Unmarshal(e.do("POST", path, a.Access, map[string]string{"body": "salut", "clientId": "m1"}).Body, &msg)
+			ids <- msg.ID
+		}()
+	}
+	first := <-ids
+	for range cap(ids) - 1 {
+		if id := <-ids; id != first || id == "" {
+			t.Fatalf("every attempt should return the same message, got %q and %q", first, id)
+		}
+	}
+
+	if send(a, "salut", "m2") == first {
+		t.Fatal("another client id is another message, even with the same text")
+	}
+	if send(b, "salut", "m1") == first {
+		t.Fatal("client ids belong to their sender")
+	}
+	if send(a, "sans id", "") == send(a, "sans id", "") {
+		t.Fatal("messages without a client id are never merged")
+	}
+	e.expect(e.do("POST", path, a.Access, map[string]string{"body": "x", "clientId": strings.Repeat("x", 65)}), 400, "client id too long")
+
+	var count int
+	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM messages WHERE conversation_id = $1`, convID).Scan(&count); err != nil || count != 5 {
+		t.Fatalf("expected 5 stored messages, got %d (%v)", count, err)
+	}
+}

@@ -39,6 +39,15 @@ describe("message cache", () => {
     expect(data?.pages[0].messages.map((m) => m.id)).toEqual(["m2", "m1"]);
   });
 
+  it("keeps a message in its place when a retry returns it again", () => {
+    const data = insertMessage(
+      messages([msg("pending-1", "c1", "me"), msg("m3"), msg("m2", "c1", "me")]),
+      msg("m2", "c1", "me"),
+      "pending-1"
+    );
+    expect(data?.pages[0].messages.map((m) => m.id)).toEqual(["m3", "m2"]);
+  });
+
   it("replaces one optimistic copy when my own message arrives in realtime first", () => {
     const pending = (id: string) => ({ ...msg(id, "c1", "me"), body: "ok", pending: true });
     let data = receiveMessage(messages([pending("pending-2"), pending("pending-1"), msg("m1")]), { ...msg("m2", "c1", "me"), body: "ok" });

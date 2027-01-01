@@ -127,7 +127,7 @@ Toutes les variables sont documentées dans [`.env.example`](.env.example). Aucu
 - Les migrations SQL sont dans `services/api/internal/platform/db/migrations/` et embarquées dans le binaire.
 - Au démarrage, chaque fichier est appliqué **une seule fois**, dans l'ordre, dans une transaction, et enregistré dans
   `schema_migrations`. Un verrou consultatif PostgreSQL empêche deux instances de migrer en même temps.
-- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `007_xxx.sql` (ne jamais modifier une migration déjà appliquée).
+- Pour ajouter une migration : créer le fichier du numéro suivant, par ex. `008_xxx.sql` (ne jamais modifier une migration déjà appliquée).
 - Tables : `users`, `sessions`, `password_reset_codes`, `profiles`, `preferences`, `interests`, `user_interests`,
   `photos`, `swipes` (likes et passes), `matches`, `conversations`, `conversation_participants`, `messages`, `blocks`,
   `reports`, `notifications`, `push_tokens`, `banned_emails`. Contraintes, clés étrangères, unicités et index sont détaillés dans
@@ -218,7 +218,7 @@ Ce qui est couvert :
 - **Intégration HTTP Go** (vraie base PostgreSQL) : santé, cycle d'authentification (rotation du refresh token, réponse perdue, logout),
   récupération de compte, changement de mot de passe, validation et confidentialité des profils, photos (limites, ordre, remplacement, URLs
   signées), découverte → like (et son annulation) → match → conversation → messages → lecture → notifications, **likes simultanés → un seul
-  match**, permissions du chat, blocage, signalement (masquage automatique), suppression de compte (données et
+  match**, permissions du chat, renvoi d'un message sans doublon, blocage, signalement (masquage automatique), suppression de compte (données et
   fichiers), rate limiting, regroupement des notifications de likes, push (contenu
   anonyme, une alerte par conversation non lue, appareil oublié, déconnexion) contre un faux service Expo.
 - **Jest** : validation (âge 18+, dates), formatage (distance approximative, dates), logique du deck de swipe, mises à
@@ -324,7 +324,8 @@ Les erreurs ont toujours la forme `{"error": "...", "code": "..."}`. Les listes 
 - **Photos** : type détecté par le contenu (JPEG/PNG/WebP), 10 Mo et 40 Mpx max, ré-encodées en JPEG côté serveur
   (supprime EXIF/GPS et tout contenu caché, applique l'orientation), 1600 px max ; compression et recadrage 4:5 dès
   l'appareil. Servies via des URLs signées HMAC à durée limitée (cacheables), jamais listables.
-- **Chat** : une conversation par match ; accès refusé (404) si l'on n'est pas participant, si le match est terminé ou
+- **Chat** : une conversation par match ; l'app donne un identifiant (`clientId`) à chaque message envoyé, donc renvoyer un
+  message dont la réponse s'est perdue ne le délivre pas deux fois ; accès refusé (404) si l'on n'est pas participant, si le match est terminé ou
   en cas de blocage. Temps réel par WebSocket authentifié par un premier message (pas de token dans l'URL), resynchro
   automatique à la reconnexion. Un ping applicatif détecte les connexions mortes sans fermeture (passage du Wi-Fi à la
   4G). « Supprimer la conversation » l'efface pour soi seulement (liste et historique) ; si l'autre écrit à nouveau, seuls les nouveaux messages apparaissent.
